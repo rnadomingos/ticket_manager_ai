@@ -19,9 +19,17 @@ def test_normaliza_ticket_tomticket():
 
     result = normalizar_ticket(payload)
 
-    assert result["ticket_id"] == 123
+    assert result["ticket_id"] == "123"
     assert result["protocol"] == "2026-001"
     assert result["tecnico_id"] == "7"
     assert result["categoria_nome"] == "ERP"
     assert result["cliente_email"] == "maria@example.com"
     assert result["avaliacao_nota"] == 4.5
+
+
+def test_normaliza_ticket_id_hash():
+    payload = {"id": "8d0bc8e9b539bbccf92089c83e3be360", "subject": "Teste hash"}
+
+    result = normalizar_ticket(payload)
+
+    assert result["ticket_id"] == "8d0bc8e9b539bbccf92089c83e3be360"
