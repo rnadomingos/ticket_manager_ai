@@ -92,7 +92,7 @@ A referência oficial utilizada é `https://tomticket.tomticket.com/kb/chamados-
 
 ### `tickets`
 
-- `ticket_id`: inteiro, chave primária; corresponde ao `id` da API.
+- `ticket_id`: texto, chave primária; corresponde ao `id` da API e pode conter identificadores alfanuméricos/hash.
 - `protocol`: inteiro ou texto; protocolo público exibido pela API.
 - `assunto`: texto.
 - `mensagem`: texto, opcional.
