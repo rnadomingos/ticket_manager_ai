@@ -11,7 +11,7 @@ class Base(DeclarativeBase):
 class Ticket(Base):
     __tablename__ = "tickets"
 
-    ticket_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    ticket_id: Mapped[str] = mapped_column(String(100), primary_key=True)
     protocol: Mapped[str | None] = mapped_column(String(100))
     assunto: Mapped[str | None] = mapped_column(Text)
     mensagem: Mapped[str | None] = mapped_column(Text)

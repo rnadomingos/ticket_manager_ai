@@ -76,7 +76,7 @@ def normalizar_ticket(payload: dict[str, Any]) -> dict[str, Any]:
         raise ValueError("Chamado sem identificador id/ticket_id")
 
     return {
-        "ticket_id": int(ticket_id),
+        "ticket_id": str(ticket_id).strip(),
         "protocol": _text(_first(payload, "protocol", "numero")),
         "assunto": _text(_first(payload, "subject", "assunto")),
         "mensagem": _text(_first(payload, "message", "mensagem")),

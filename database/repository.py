@@ -13,7 +13,53 @@ class Repository:
         path.parent.mkdir(parents=True, exist_ok=True)
         self.engine = create_engine(f"sqlite:///{path.as_posix()}", future=True)
         self.Session = sessionmaker(self.engine, expire_on_commit=False)
+        self._migrate_ticket_identifier()
         Base.metadata.create_all(self.engine)
+
+    def _migrate_ticket_identifier(self) -> None:
+        """Converte a chave ticket_id de INTEGER para TEXT em bancos existentes."""
+        with self.engine.begin() as connection:
+            tables = connection.exec_driver_sql(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='tickets'"
+            ).fetchall()
+            if not tables:
+                return
+
+            columns = connection.exec_driver_sql("PRAGMA table_info(tickets)").fetchall()
+            ticket_column = next((column for column in columns if column[1] == "ticket_id"), None)
+            if ticket_column is None or str(ticket_column[2]).upper() == "TEXT":
+                return
+
+            connection.exec_driver_sql("ALTER TABLE tickets RENAME TO tickets_legacy")
+
+        Base.metadata.create_all(self.engine)
+
+        with self.engine.begin() as connection:
+            legacy_columns = {
+                row[1] for row in connection.exec_driver_sql("PRAGMA table_info(tickets_legacy)").fetchall()
+            }
+            target_columns = {
+                row[1] for row in connection.exec_driver_sql("PRAGMA table_info(tickets)").fetchall()
+            }
+            shared_columns = sorted(legacy_columns & target_columns)
+
+            if shared_columns:
+                insert_columns = list(shared_columns)
+                select_expressions = [f'"{column}"' for column in shared_columns]
+
+                for required_column in ("criado_em", "atualizado_em"):
+                    if required_column in target_columns and required_column not in legacy_columns:
+                        insert_columns.append(required_column)
+                        select_expressions.append("CURRENT_TIMESTAMP")
+
+                insert_names = ", ".join(f'"{column}"' for column in insert_columns)
+                select_names = ", ".join(select_expressions)
+                connection.exec_driver_sql(
+                    f'INSERT INTO tickets ({insert_names}) '
+                    f'SELECT {select_names} FROM tickets_legacy'
+                )
+
+            connection.exec_driver_sql("DROP TABLE tickets_legacy")
 
     def session(self) -> Session:
         return self.Session()
