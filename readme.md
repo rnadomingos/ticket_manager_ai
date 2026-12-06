@@ -141,7 +141,7 @@ ticket-manager/
 
 ```sql
 CREATE TABLE tickets (
-    ticket_id INTEGER PRIMARY KEY,
+    ticket_id TEXT PRIMARY KEY,
     assunto TEXT,
     status TEXT,
     categoria TEXT,
@@ -169,6 +169,10 @@ Responsável por consumir a API do TomTicket.
 - Buscar tickets novos.
 - Atualizar tickets existentes.
 - Registrar histórico.
+- Consultar os detalhes de chamados criados a partir de `TOMTICKET_DETAIL_START_DATE` (padrão `2026-01-01`).
+- Sincronizar campos personalizados e respostas do endpoint de detalhe da API TomTicket.
+- Contar respostas como interações, separando cliente/usuário (`C`) de atendente/agente (`A`) e preservando a data/hora, sem armazenar o texto das respostas.
+- Classificar os tipos Infra e Sistema pelos campos personalizados configurados no blueprint da Sprint 1.
 
 ### Sincronizar técnicos
 

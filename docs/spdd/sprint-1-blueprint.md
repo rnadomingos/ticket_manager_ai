@@ -86,7 +86,8 @@ A referência oficial utilizada é `https://tomticket.tomticket.com/kb/chamados-
 - Endpoint: `GET https://api.tomticket.com/v2.0/ticket/list`.
 - Paginação: até 50 chamados por página, controlada pelo parâmetro `page`.
 - Rate limit: 3 requisições por segundo.
-- Incremento baseado em `last_update_ge`, limitado a períodos de até 90 dias.
+- Incremento baseado em `last_update_ge`, limitado a períodos de até 90 dias; a data/hora aceita no ambiente foi validada no formato `YYYY-MM-DD HH:MM:SS-0300`.
+- A consulta incremental envia os filtros antes de `page` (por exemplo, `last_update_ge=...&page=1`); a API também aceitou a ordem inversa no teste, mas a implementação segue o exemplo validado.
 - Filtros por situação, departamento, atendente, status, organização, protocolo, datas de criação/modificação e prioridade.
 - Campos utilizáveis para ordenação, incluindo id, protocolo, assunto, mensagem, cliente, organização, prioridade, tempos, prazo, custos, avaliação, situação, status, encerramento, categoria, departamento e atendente.
 
@@ -197,10 +198,12 @@ O intervalo de 30 minutos documentado no README será adotado como configuraçã
 
 1. Consultar a última execução bem-sucedida.
 2. Solicitar registros modificados usando `last_update_ge` no endpoint `GET /v2.0/ticket/list`.
-3. Respeitar o período máximo de 90 dias documentado pela API.
-4. Percorrer todas as páginas até receber menos registros que o limite ou uma resposta sem novos itens.
-5. Aplicar os mesmos passos de normalização e persistência.
-6. Atualizar a execução apenas após conclusão bem-sucedida.
+3. Converter a referência UTC para o formato `YYYY-MM-DD HH:MM:SS-0300`.
+4. Enviar os filtros de atualização antes do parâmetro `page`, iniciando em `page=1`.
+5. Respeitar o período máximo de 90 dias documentado pela API.
+6. Percorrer todas as páginas até receber menos registros que o limite ou uma resposta sem novos itens.
+7. Aplicar os mesmos passos de normalização e persistência.
+8. Atualizar a execução apenas após conclusão bem-sucedida.
 
 Caso o período desejado ultrapasse 90 dias, a coleta deverá ser dividida em janelas menores e sequenciais. O intervalo entre requisições deverá respeitar o rate limit documentado de 3 requisições por segundo.
 
