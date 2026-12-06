@@ -17,6 +17,13 @@ from services.indicadores import (
     sla_distribution,
     translate_priority,
     agent_interactions_by_day,
+    aging_distribution,
+    aging_summary,
+    ticket_age_days,
+    without_recent_update,
+    is_purchase_ticket,
+    purchase_phase,
+    purchase_distribution,
 )
 
 
@@ -106,6 +113,63 @@ def test_priority_translation():
     assert translate_priority("2") == "Média"
     assert translate_priority("3") == "Alta"
     assert translate_priority("4") == "Crítica"
+
+
+def test_purchase_classification_and_phases():
+    by_category = ticket("1", categoria_nome="Orçamento/Indicação para compra")
+    by_subject = ticket("2", assunto="Solicitação de compra de headset")
+    by_status = ticket("3", status_nome="Compras - 5 Compra Efetivada")
+    unknown = ticket("4", status_nome="Aguardando atualização")
+    missing = ticket("5", assunto="ERP indisponível", status_nome=None)
+
+    assert is_purchase_ticket(by_category)
+    assert is_purchase_ticket(by_subject)
+    assert is_purchase_ticket(by_status)
+    assert not is_purchase_ticket(unknown)
+    assert not is_purchase_ticket(missing)
+    assert purchase_phase(by_status) == "Compra Efetivada"
+    assert purchase_phase(unknown) == "Outros status"
+    assert purchase_phase(missing) == "Status não informado"
+    assert purchase_distribution([by_category, by_subject, by_status, unknown, missing]) == {
+        "Compra Efetivada": 1,
+        "Status não informado": 2,
+    }
+
+
+def test_ticket_aging_and_buckets():
+    reference = date(2026, 12, 31)
+    tickets = [
+        ticket("1", data_abertura=datetime(2026, 12, 31), data_fechamento=None),
+        ticket("2", data_abertura=datetime(2026, 12, 23), data_fechamento=None),
+        ticket("3", data_abertura=datetime(2026, 12, 15), data_fechamento=None),
+        ticket("4", data_abertura=datetime(2026, 11, 1), data_fechamento=None),
+        ticket("5", data_abertura=datetime(2026, 11, 1), data_fechamento=datetime(2026, 12, 1)),
+    ]
+
+    assert ticket_age_days(tickets[0], reference) == 0
+    assert ticket_age_days(tickets[4], reference) is None
+    assert aging_distribution(tickets, reference) == {
+        "0-7 dias": 1,
+        "8-15 dias": 1,
+        "16-30 dias": 1,
+        "31-60 dias": 1,
+        "Mais de 60 dias": 0,
+    }
+    summary = aging_summary(tickets, reference)
+    assert summary["idade_media"] == 21
+    assert summary["idade_mediana"] == 12
+    assert summary["idade_maxima"] == 60
+
+
+def test_without_recent_update_uses_last_update_or_status_fallback():
+    reference = date(2026, 12, 31)
+    tickets = [
+        ticket("1", data_abertura=datetime(2026, 12, 1), data_fechamento=None, ultima_atualizacao=datetime(2026, 12, 20)),
+        ticket("2", data_abertura=datetime(2026, 12, 1), data_fechamento=None, status_aplicado_em=datetime(2026, 12, 10)),
+        ticket("3", data_abertura=datetime(2026, 12, 1), data_fechamento=datetime(2026, 12, 20), ultima_atualizacao=datetime(2026, 12, 1)),
+    ]
+
+    assert without_recent_update(tickets, reference, 7) == 2
 
 
 def test_agent_interactions_by_day(tmp_path):
