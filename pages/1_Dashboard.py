@@ -16,6 +16,10 @@ from services.indicadores import (
     load_tickets,
     priority_distribution,
     translate_priority,
+    aging_distribution,
+    aging_summary,
+    without_recent_update,
+    ticket_age_days,
 )
 
 
@@ -72,6 +76,13 @@ columns[1].metric("Clientes", len(clients))
 columns[2].metric("Categorias", len(categories))
 columns[3].metric("Departamentos", len(departments))
 
+aging = aging_summary(tickets, date.today())
+columns = st.columns(4)
+columns[0].metric("Age médio", f"{aging['idade_media']:.1f} dias" if aging["idade_media"] is not None else "Indisponível")
+columns[1].metric("Mais de 30 dias", aging["abertos_30_dias"])
+columns[2].metric("Mais de 60 dias", aging["abertos_60_dias"])
+columns[3].metric("Sem atualização há 7+ dias", without_recent_update(tickets, date.today(), 7))
+
 if not tickets:
     st.info("Nenhum chamado encontrado para os filtros selecionados.")
 else:
@@ -114,6 +125,16 @@ else:
         fig.update_layout(xaxis_title="Status SLA", yaxis_title="Chamados")
         st.plotly_chart(fig, use_container_width=True)
 
+    aging_buckets = aging_distribution(tickets, date.today())
+    fig = px.bar(
+        x=list(aging_buckets.values()),
+        y=list(aging_buckets.keys()),
+        orientation="h",
+        title="Aging dos chamados abertos",
+    )
+    fig.update_layout(xaxis_title="Chamados", yaxis_title="Faixa de idade")
+    st.plotly_chart(fig, use_container_width=True)
+
     st.subheader("Chamados detalhados")
     table = [{
         "Protocolo": ticket.protocol or "",
@@ -128,5 +149,6 @@ else:
         "Abertura": ticket.data_abertura,
         "Prazo": ticket.prazo,
         "Fechamento": ticket.data_fechamento,
+        "Age (dias)": ticket_age_days(ticket, date.today()) if ticket.data_fechamento is None else "",
     } for ticket in tickets]
     st.dataframe(table, use_container_width=True, hide_index=True)

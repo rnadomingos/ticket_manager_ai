@@ -7,6 +7,12 @@ from sqlalchemy import select
 
 from database.models import Tecnico, Ticket, TicketDetail, TicketReply
 from database.repository import Repository
+from config.compras import (
+    PURCHASE_CATEGORIES,
+    PURCHASE_KEYWORDS,
+    PURCHASE_STATUS_KEYWORDS,
+    PURCHASE_STATUS_PHASES,
+)
 
 
 @dataclass(frozen=True)
@@ -116,6 +122,93 @@ def average_resolution(tickets: Iterable[Ticket]) -> float | None:
         and ticket.tempo_resolucao is not None
     ]
     return sum(values) / len(values) if values else None
+
+
+AGING_BUCKETS = (
+    (0, 7, "0-7 dias"),
+    (8, 15, "8-15 dias"),
+    (16, 30, "16-30 dias"),
+    (31, 60, "31-60 dias"),
+    (61, None, "Mais de 60 dias"),
+)
+
+
+def ticket_age_days(ticket: Ticket, reference: date) -> int | None:
+    if ticket.data_fechamento is not None or ticket.data_abertura is None:
+        return None
+    return max((reference - ticket.data_abertura.date()).days, 0)
+
+
+def aging_distribution(tickets: Iterable[Ticket], reference: date) -> dict[str, int]:
+    distribution = {label: 0 for _, _, label in AGING_BUCKETS}
+    for ticket in tickets:
+        age = ticket_age_days(ticket, reference)
+        if age is None:
+            continue
+        for minimum, maximum, label in AGING_BUCKETS:
+            if age >= minimum and (maximum is None or age <= maximum):
+                distribution[label] += 1
+                break
+    return distribution
+
+
+def is_purchase_ticket(ticket: Ticket) -> bool:
+    category = (ticket.categoria_nome or "").strip().casefold()
+    subject = (ticket.assunto or "").strip().casefold()
+    status = (ticket.status_nome or "").strip().casefold()
+
+    if any(category == item.casefold() for item in PURCHASE_CATEGORIES):
+        return True
+    if status.startswith("compras -"):
+        return True
+    if any(keyword.casefold() in subject for keyword in PURCHASE_KEYWORDS):
+        return True
+    if any(keyword.casefold() in status for keyword in PURCHASE_STATUS_KEYWORDS):
+        return True
+    return False
+
+
+def purchase_phase(ticket: Ticket) -> str:
+    status = (ticket.status_nome or "").strip()
+    for prefix, phase in PURCHASE_STATUS_PHASES:
+        if status.casefold().startswith(prefix.casefold()):
+            return phase
+    if status:
+        return "Outros status"
+    return "Status não informado"
+
+
+def purchase_distribution(tickets: Iterable[Ticket]) -> dict[str, int]:
+    distribution: dict[str, int] = {}
+    for ticket in tickets:
+        if not is_purchase_ticket(ticket):
+            continue
+        phase = purchase_phase(ticket)
+        distribution[phase] = distribution.get(phase, 0) + 1
+    return dict(sorted(distribution.items(), key=lambda item: item[0].casefold()))
+
+
+def aging_summary(tickets: Iterable[Ticket], reference: date) -> dict[str, int | float | None]:
+    ages = [age for ticket in tickets if (age := ticket_age_days(ticket, reference)) is not None]
+    return {
+        "abertos_30_dias": sum(age > 30 for age in ages),
+        "abertos_60_dias": sum(age > 60 for age in ages),
+        "idade_media": sum(ages) / len(ages) if ages else None,
+        "idade_mediana": float(pd.Series(ages).median()) if ages else None,
+        "idade_maxima": max(ages) if ages else None,
+    }
+
+
+def without_recent_update(tickets: Iterable[Ticket], reference: date, days: int = 7) -> int:
+    cutoff = datetime.combine(reference - timedelta(days=days), time.max)
+    count = 0
+    for ticket in tickets:
+        if ticket.data_fechamento is not None:
+            continue
+        evidence = ticket.ultima_atualizacao or ticket.status_aplicado_em
+        if evidence is not None and evidence <= cutoff:
+            count += 1
+    return count
 
 
 def average_satisfaction(tickets: Iterable[Ticket]) -> float | None:
