@@ -1,6 +1,6 @@
 # Blueprint 05 - Aging de Chamados e Painel de Compras
 
-> Status: **Aguardando aprovação**  
+> Status: **Aprovado para implementação**  
 > Sprint: Sprint 2 - operação e acompanhamento de compras  
 > Dependência: Blueprint 04 aprovado e implementado  
 > Regra SPDD: nenhuma implementação deste escopo deve começar antes da aprovação explícita deste blueprint.
