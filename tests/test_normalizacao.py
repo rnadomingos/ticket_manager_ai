@@ -27,6 +27,19 @@ def test_normaliza_ticket_tomticket():
     assert result["avaliacao_nota"] == 4.5
 
 
+def test_normaliza_situacao_e_status_por_description():
+    payload = {
+        "id": 124,
+        "situation": {"id": 5, "description": "Finalizado"},
+        "status": {"id": 9, "description": "Solucionado"},
+    }
+
+    result = normalizar_ticket(payload)
+
+    assert result["situacao_nome"] == "Finalizado"
+    assert result["status_nome"] == "Solucionado"
+
+
 def test_normaliza_ticket_id_hash():
     payload = {"id": "8d0bc8e9b539bbccf92089c83e3be360", "subject": "Teste hash"}
 
