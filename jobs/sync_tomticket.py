@@ -1,12 +1,22 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
-from time import monotonic, sleep
+from datetime import datetime, time, timedelta, timezone
 
 from config.settings import Settings
 from database.repository import Repository
-from services.normalizacao import normalizar_ticket
-from services.tomticket import TomTicketClient, TomTicketError
+from services.normalizacao import (
+    normalizar_detalhe_ticket,
+    normalizar_definicoes_campos,
+    normalizar_ticket,
+)
+from services.tomticket import TomTicketClient
+
+
+def _format_api_datetime(reference_utc: datetime) -> str:
+    if reference_utc.tzinfo is None:
+        reference_utc = reference_utc.replace(tzinfo=timezone.utc)
+    api_timezone = timezone(timedelta(hours=-3))
+    return reference_utc.astimezone(api_timezone).strftime("%Y-%m-%d %H:%M:%S%z")
 
 
 class SyncJob:
@@ -18,7 +28,6 @@ class SyncJob:
             settings.tomticket_api_token,
             settings.tomticket_timeout_seconds,
         )
-        self._last_request = 0.0
 
     def run(self, incremental: bool = False) -> int:
         tipo = "incremental" if incremental else "complete"
@@ -26,6 +35,8 @@ class SyncJob:
         received = 0
         created = 0
         updated = 0
+        details = 0
+        interactions = 0
 
         try:
             filters = {}
@@ -36,9 +47,14 @@ class SyncJob:
                     reference = max(last_sync.concluida_em, now - timedelta(days=90))
                 else:
                     reference = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=90)
-                filters["last_update_ge"] = reference.strftime("%Y-%m-%d %H:%M:%S")
+                filters["last_update_ge"] = _format_api_datetime(reference)
 
             with self.repository.session() as session:
+                field_definitions = normalizar_definicoes_campos(
+                    self.client.get_ticket_custom_fields()
+                )
+                self.repository.replace_custom_field_definitions(session, field_definitions)
+
                 for payload in self._iter_tickets(filters):
                     received += 1
                     values = normalizar_ticket(payload)
@@ -64,19 +80,54 @@ class SyncJob:
                             "ativa": True,
                         })
 
+                    opened_at = values["data_abertura"]
+                    if opened_at is None:
+                        raise ValueError(
+                            f"Chamado {values['ticket_id']} sem creation_date; não é possível aplicar "
+                            "TOMTICKET_DETAIL_START_DATE"
+                        )
+
+                    detail_start = datetime.combine(
+                        self.settings.tomticket_detail_start_date,
+                        time.min,
+                    )
+                    if opened_at >= detail_start:
+                        detail_payload = self.client.get_ticket_detail(values["ticket_id"])
+                        detail_values = normalizar_detalhe_ticket(detail_payload)
+                        if detail_values["ticket_id"] != values["ticket_id"]:
+                            raise ValueError(
+                                f"ID do detalhe não corresponde ao chamado {values['ticket_id']}"
+                            )
+                        self.repository.replace_ticket_detail(session, detail_values)
+                        details += 1
+                        interactions += len(detail_values["replies"])
+
                 session.commit()
 
-            self.repository.finish_sync(run.id, "success", received, created, updated)
+            self.repository.finish_sync(
+                run.id,
+                "success",
+                received,
+                created,
+                updated,
+                details=details,
+                interactions=interactions,
+            )
             return received
         except Exception as exc:
             error = str(exc) or exc.__class__.__name__
-            self.repository.finish_sync(run.id, "failed", received, created, updated, error)
+            self.repository.finish_sync(
+                run.id,
+                "failed",
+                received,
+                created,
+                updated,
+                error,
+                details=details,
+                interactions=interactions,
+            )
             raise
 
     def _iter_tickets(self, filters: dict[str, str]):
         for ticket in self.client.iter_tickets(self.settings.tomticket_page_size, **filters):
-            elapsed = monotonic() - self._last_request
-            if elapsed < 1 / 3:
-                sleep(1 / 3 - elapsed)
-            self._last_request = monotonic()
             yield ticket

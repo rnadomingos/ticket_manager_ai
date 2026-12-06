@@ -1,7 +1,7 @@
+from time import monotonic, sleep
 from typing import Any, Iterator
 
 import httpx
-from time import monotonic, sleep
 
 
 class TomTicketError(RuntimeError):
@@ -27,7 +27,7 @@ class TomTicketClient:
         seen: set[Any] = set()
 
         while True:
-            params = {"page": page, **filters}
+            params = {**filters, "page": page}
             data = self._get("/ticket/list", params=params)
             items = self._extract_items(data)
 
@@ -37,7 +37,7 @@ class TomTicketClient:
             yield_count = 0
             for item in items:
                 if not isinstance(item, dict):
-                    continue
+                    raise TomTicketError("Item da lista de chamados em formato inválido")
                 identity = item.get("id") or item.get("ticket_id") or item.get("protocol")
                 if identity is not None:
                     if identity in seen:
@@ -49,6 +49,22 @@ class TomTicketClient:
             if yield_count == 0 or len(items) < page_size:
                 return
             page += 1
+
+    def get_ticket_detail(self, ticket_id: str) -> dict[str, Any]:
+        payload = self._get(
+            "/ticket/detail",
+            params={"ticket_id": ticket_id, "show_staggered_tickets": 1},
+        )
+        if not isinstance(payload, dict) or not isinstance(payload.get("data"), dict):
+            raise TomTicketError("Resposta de detalhe do chamado em formato inválido")
+        return payload["data"]
+
+    def get_ticket_custom_fields(self) -> list[dict[str, Any]]:
+        payload = self._get("/custom_field/ticket/list")
+        items = self._extract_items(payload)
+        if not all(isinstance(item, dict) for item in items):
+            raise TomTicketError("Resposta do catálogo de campos personalizados em formato inválido")
+        return items
 
     def _get(self, path: str, params: dict[str, Any] | None = None) -> Any:
         elapsed = monotonic() - self._last_request
@@ -67,22 +83,31 @@ class TomTicketClient:
             raise TomTicketError(f"API TomTicket retornou HTTP {response.status_code}")
 
         try:
-            return response.json()
+            payload = response.json()
         except ValueError as exc:
             raise TomTicketError("Resposta da API TomTicket não é JSON válido") from exc
+
+        if isinstance(payload, dict) and (payload.get("error") is True or payload.get("success") is False):
+            raise TomTicketError("API TomTicket informou falha na operação")
+        return payload
 
     @staticmethod
     def _extract_items(payload: Any) -> list[Any]:
         if isinstance(payload, list):
             return payload
         if not isinstance(payload, dict):
-            return []
+            raise TomTicketError("Resposta da API TomTicket em formato inválido")
 
         for key in ("tickets", "data", "results", "items"):
-            value = payload.get(key)
+            if key in payload:
+                value = payload[key]
+                if isinstance(value, list):
+                    return value
+                raise TomTicketError("Lista de registros da API TomTicket em formato inválido")
+
+        if "ticket" in payload:
+            value = payload["ticket"]
             if isinstance(value, list):
                 return value
-
-        if "ticket" in payload and isinstance(payload["ticket"], list):
-            return payload["ticket"]
-        return []
+            raise TomTicketError("Lista de chamados da API TomTicket em formato inválido")
+        raise TomTicketError("Resposta da API TomTicket não contém uma lista de registros")

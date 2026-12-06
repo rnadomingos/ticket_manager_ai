@@ -1,4 +1,5 @@
 from functools import lru_cache
+from datetime import date
 from pathlib import Path
 
 from pydantic import Field, field_validator
@@ -14,6 +15,7 @@ class Settings(BaseSettings):
     sqlite_database_path: str = "data/ticket_manager.db"
     tomticket_page_size: int = Field(default=50, ge=1, le=50)
     tomticket_sync_interval_minutes: int = Field(default=30, ge=1)
+    tomticket_detail_start_date: date = date(2026, 1, 1)
 
     @field_validator("tomticket_api_url")
     @classmethod

@@ -114,6 +114,108 @@ def normalizar_ticket(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def normalizar_definicoes_campos(payloads: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    definitions = []
+    for payload in payloads:
+        field_id = _first(payload, "id", "field_id")
+        if field_id is None:
+            raise ValueError("Campo personalizado sem identificador")
+        field_type = _first(payload, "type")
+        try:
+            normalized_type = int(field_type) if field_type is not None else None
+        except (TypeError, ValueError):
+            normalized_type = None
+        options = _first(payload, "values", "options")
+        operation = _first(payload, "operation")
+        definitions.append({
+            "field_id": str(field_id),
+            "label": str(_first(payload, "label", "name") or ""),
+            "type": normalized_type,
+            "options_json": json.dumps(options, ensure_ascii=False) if options is not None else None,
+            "operation_json": json.dumps(operation, ensure_ascii=False) if operation is not None else None,
+        })
+    return definitions
+
+
+def normalizar_detalhe_ticket(payload: dict[str, Any]) -> dict[str, Any]:
+    ticket_id = _first(payload, "id", "ticket_id")
+    if ticket_id is None:
+        raise ValueError("Detalhe do chamado sem identificador")
+
+    if not isinstance(payload.get("custom_fields"), dict):
+        raise ValueError("Campos personalizados do detalhe em formato inválido")
+    custom_fields = payload["custom_fields"]
+    field_values = []
+    for context in ("open", "closed", "evaluation"):
+        entries = custom_fields.get(context, [])
+        if not isinstance(entries, list):
+            raise ValueError(f"Lista de campos personalizados inválida no contexto {context}")
+        for entry in entries:
+            if not isinstance(entry, dict):
+                raise ValueError(f"Campo personalizado inválido no contexto {context}")
+            field_id = _first(entry, "id", "field_id")
+            if field_id is None:
+                raise ValueError(f"Campo personalizado sem identificador no contexto {context}")
+            value = entry.get("value")
+            field_values.append({
+                "field_id": str(field_id),
+                "contexto": context,
+                "label": _text(entry.get("label")),
+                "value": _text(value),
+            })
+
+    replies = payload.get("replies")
+    if not isinstance(replies, list):
+        raise ValueError("Lista de respostas do chamado em formato inválido")
+    normalized_replies = []
+    for reply in replies:
+        if not isinstance(reply, dict):
+            raise ValueError("Resposta do chamado em formato inválido")
+        reply_id = _first(reply, "id", "reply_id")
+        sender_type = reply.get("sender_type")
+        reply_date = _date(reply.get("date"))
+        if reply_id is None or sender_type not in ("C", "A") or reply_date is None:
+            raise ValueError("Resposta sem ID, tipo de remetente válido ou data")
+        normalized_replies.append({
+            "reply_id": str(reply_id),
+            "sender_type": sender_type,
+            "date": reply_date,
+        })
+
+    staggered = payload.get("staggered")
+    if not isinstance(staggered, list):
+        raise ValueError("Lista de chamados escalonados em formato inválido")
+    normalized_staggered = []
+    for item in staggered:
+        if not isinstance(item, dict):
+            raise ValueError("Chamado escalonado em formato inválido")
+        staggered_id = _first(item, "id", "ticket_id")
+        if staggered_id is None:
+            raise ValueError("Chamado escalonado sem identificador")
+        normalized_staggered.append({
+            "staggered_ticket_id": str(staggered_id),
+            "protocol": _text(item.get("protocol")),
+            "subject": _text(_first(item, "subject", "assunto")),
+        })
+
+    value_by_field = {
+        (field["field_id"], field["value"].strip().casefold())
+        for field in field_values
+        if field["value"] is not None
+    }
+
+    return {
+        "ticket_id": str(ticket_id).strip(),
+        "first_reply_date": _date(payload.get("first_reply_date")),
+        "parent_ticket_id": _text(payload.get("parent_ticket_id")),
+        "tipo_infra": ("57b34346b2d53ddde5cce3517e302655", "sim") in value_by_field,
+        "tipo_sistema": ("a2f82c81cd0878f01f40878754641372", "sim") in value_by_field,
+        "custom_field_values": field_values,
+        "replies": normalized_replies,
+        "staggered_tickets": normalized_staggered,
+    }
+
+
 def normalizar_tecnico(payload: dict[str, Any]) -> dict[str, Any]:
     tecnico_id = _first(payload, "id", "operator_id", "tecnico_id")
     if tecnico_id is None:

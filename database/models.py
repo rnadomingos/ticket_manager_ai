@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, DateTime, Float, Integer, String, Text
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -86,3 +86,70 @@ class SyncRun(Base):
     itens_criados: Mapped[int] = mapped_column(Integer, default=0)
     itens_atualizados: Mapped[int] = mapped_column(Integer, default=0)
     mensagem_erro: Mapped[str | None] = mapped_column(Text)
+    detalhes_consultados: Mapped[int] = mapped_column(Integer, default=0)
+    interacoes_recebidas: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class CustomFieldDefinition(Base):
+    __tablename__ = "custom_field_definitions"
+
+    field_id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    label: Mapped[str] = mapped_column(String(255))
+    type: Mapped[int | None] = mapped_column(Integer)
+    options_json: Mapped[str | None] = mapped_column(Text)
+    operation_json: Mapped[str | None] = mapped_column(Text)
+    atualizado_em: Mapped[datetime] = mapped_column(
+        DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None)
+    )
+
+
+class TicketCustomFieldValue(Base):
+    __tablename__ = "ticket_custom_field_values"
+
+    ticket_id: Mapped[str] = mapped_column(
+        String(100), ForeignKey("tickets.ticket_id", ondelete="CASCADE"), primary_key=True
+    )
+    field_id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    contexto: Mapped[str] = mapped_column(String(20), primary_key=True)
+    label: Mapped[str | None] = mapped_column(String(255))
+    value: Mapped[str | None] = mapped_column(Text)
+    atualizado_em: Mapped[datetime] = mapped_column(
+        DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None)
+    )
+
+
+class TicketReply(Base):
+    __tablename__ = "ticket_replies"
+
+    ticket_id: Mapped[str] = mapped_column(
+        String(100), ForeignKey("tickets.ticket_id", ondelete="CASCADE"), primary_key=True
+    )
+    reply_id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    sender_type: Mapped[str] = mapped_column(String(1), index=True)
+    date: Mapped[datetime] = mapped_column(DateTime, index=True)
+
+
+class TicketDetail(Base):
+    __tablename__ = "ticket_details"
+
+    ticket_id: Mapped[str] = mapped_column(
+        String(100), ForeignKey("tickets.ticket_id", ondelete="CASCADE"), primary_key=True
+    )
+    first_reply_date: Mapped[datetime | None] = mapped_column(DateTime)
+    parent_ticket_id: Mapped[str | None] = mapped_column(String(100))
+    tipo_infra: Mapped[bool] = mapped_column(Boolean, default=False)
+    tipo_sistema: Mapped[bool] = mapped_column(Boolean, default=False)
+    consultado_em: Mapped[datetime] = mapped_column(
+        DateTime, default=lambda: datetime.now(timezone.utc).replace(tzinfo=None)
+    )
+
+
+class StaggeredTicket(Base):
+    __tablename__ = "staggered_tickets"
+
+    ticket_id: Mapped[str] = mapped_column(
+        String(100), ForeignKey("tickets.ticket_id", ondelete="CASCADE"), primary_key=True
+    )
+    staggered_ticket_id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    protocol: Mapped[str | None] = mapped_column(String(100))
+    subject: Mapped[str | None] = mapped_column(Text)
