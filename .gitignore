@@ -9,6 +9,10 @@ __pycache__/
 # VS Code
 .vscode/
 
+# data
+data/ticket_manager.db.*
+data/ticket_manager.db-*
+
 # Distribution / packaging
 .Python
 build/
