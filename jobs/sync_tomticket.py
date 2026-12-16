@@ -27,6 +27,11 @@ class SyncJob:
             settings.tomticket_api_url,
             settings.tomticket_api_token,
             settings.tomticket_timeout_seconds,
+            max_retries=settings.tomticket_max_retries,
+            retry_base_seconds=settings.tomticket_retry_base_seconds,
+            retry_max_seconds=settings.tomticket_retry_max_seconds,
+            retry_jitter_seconds=settings.tomticket_retry_jitter_seconds,
+            requests_per_second=settings.tomticket_requests_per_second,
         )
 
     def run(self, incremental: bool = False) -> int:
