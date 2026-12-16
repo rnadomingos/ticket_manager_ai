@@ -432,7 +432,238 @@ Dashboard
 - Gráficos
 - Ranking
 
-## Sprint 3
+## Sprint 3 – Dashboard Executivo
+
+## Objetivo
+Fornecer para coordenação, gerência e diretoria uma visão consolidada da saúde operacional.
+
+## KPIs
+- Backlog Total = chamados sem fechamento
+- Chamados Fechados = fechamento preenchido
+- Taxa de Resolução = resolvidos / atendidos
+- Satisfação Média
+- Backlog >30 dias
+- Backlog >90 dias
+- Backlog >180 dias
+- Backlog Crítico
+- Health Score
+
+## Regras
+Excelente:
+- Backlog >180 = 0
+- Satisfação >= 4,8
+
+Boa:
+- Backlog >180 <= 10
+
+Atenção:
+- Backlog >90 > 20
+
+Crítica:
+- Backlog >180 > 10
+
+## Visualizações
+- KPI Cards
+- Gauge de Saúde
+- Backlog por mês
+- Abertos x Fechados
+- Heatmap de criticidade
+
+---
+# Sprint 4 – Dashboard Aging
+
+## Objetivo
+Monitorar envelhecimento do backlog.
+
+## Faixas
+- 0 a 7 dias
+- 8 a 30 dias
+- 31 a 60 dias
+- 61 a 90 dias
+- 91 a 180 dias
+- Acima de 180 dias
+
+## KPIs
+- Aging médio
+- Aging máximo
+- Aging por técnico
+- Aging por categoria
+
+## Alertas
+- Amarelo: >90 dias
+- Vermelho: >180 dias
+
+## Visualizações
+- Histograma
+- Heatmap
+- Barras empilhadas
+- Ranking de chamados antigos
+
+---
+# Sprint 5 – Dashboard SLA
+
+## Objetivo
+Controlar cumprimento de SLA.
+
+## Campos necessários
+- Data de abertura
+- Primeira resposta
+- Última interação
+- Resolução
+- SLA meta
+
+## KPIs
+- SLA Atendimento
+- SLA Resolução
+- SLA por Técnico
+- SLA por Categoria
+- Violações
+
+## Fórmulas
+SLA % = SLA_OK / (SLA_OK + SLA_NOK)
+
+## Metas
+- Atendimento >95%
+- Resolução >95%
+
+## Visualizações
+- Gauge SLA
+- Tendência SLA
+- Ranking SLA
+- SLA por Categoria
+
+---
+# Sprint 6 – Dashboard Demandas
+
+## Objetivo
+Identificar origem dos chamados.
+
+## Categorias
+- NBS
+- E-mail
+- Impressoras
+- Telefonia
+- WiseManager
+- Aplicativos
+- Novo Funcionário
+- Manutenção de Equipamentos
+
+## KPIs
+- Volume por categoria
+- % representatividade
+- Crescimento mensal
+- Volume por departamento
+
+## Visualizações
+- Pareto
+- Treemap
+- Série temporal
+- Top 10 categorias
+
+---
+# Sprint 7 – Dashboard Gargalos
+
+## Objetivo
+Identificar bloqueios.
+
+## Status Críticos
+- Stand-by
+- Dependência de Terceiros
+- Aguarda Cliente
+- Compras
+- Em andamento
+
+## KPIs
+- Índice de Gargalo
+- Tempo médio por status
+- Tickets sem atualização
+- Tickets parados >15 dias
+
+## Visualizações
+- Funil operacional
+- Tempo por status
+- Ranking de gargalos
+
+---
+
+# Sprint 8 – Dashboard RH
+
+## Objetivo
+Controlar admissões, desligamentos e movimentações.
+
+## Categorias
+- Novo Funcionário
+- Movimentação de Funcionário
+- Desligamento de Funcionário
+
+## KPIs
+- Admissões em aberto
+- Desligamentos pendentes
+- Equipamentos pendentes
+- Acessos pendentes
+- SLA de onboarding
+
+## Visualizações
+- Funil admissional
+- Timeline
+- Entradas e saídas por mês
+
+---
+# Sprint 9 – Dashboard Compras
+
+## Objetivo
+Controlar o principal gargalo operacional.
+
+## Fases
+- Cotação
+- Pool de Compras
+- Wise
+- Compra Efetivada
+- Recebido
+- Entrega
+
+## KPIs
+- Compras em aberto
+- Tempo médio por fase
+- Compras vencidas
+- Aging de compras
+
+## Visualizações
+- Kanban
+- Funil
+- Aging
+- Tempo por etapa
+
+---
+# Home Estratégica
+
+## Health Score
+
+Health Score =
+(SLA x 30%) +
+(Resolução x 25%) +
+(Satisfação x 20%) +
+((100 - % Backlog >90 dias) x 25%)
+
+## Classificação
+- 90-100 Excelente
+- 75-89 Boa
+- 60-74 Atenção
+- <60 Crítica
+
+---
+# Matriz Corporativa de KPIs
+
+| KPI | Meta | Alerta | Crítico |
+|------|------|---------|---------|
+| Backlog Total | <100 | >150 | >200 |
+| Backlog >90 dias | <5% | >10% | >20% |
+| SLA | >95% | <95% | <90% |
+| Satisfação | >4,5 | <4,3 | <4,0 |
+| Resolução | >60% | <50% | <40% |
+| Dependência Terceiros | <10% | >15% | >20% |
+
+---
 
 ### Inteligência Operacional
 
@@ -450,23 +681,6 @@ Dashboard
 
 ---
 
-# Evoluções Futuras
-
-## Integrações
-
-- Microsoft Teams
-- Outlook
-- SharePoint
-- Microsoft Fabric
-
-## Recursos
-
-- Alertas via Teams
-- Relatórios automáticos
-- Resumo diário por e-mail
-- Análises preditivas
-- Forecast de SLA
-- Detecção automática de incidentes recorrentes
 
 ---
 
