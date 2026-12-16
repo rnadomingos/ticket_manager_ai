@@ -2,7 +2,8 @@ from config.settings import Settings
 from database.repository import Repository
 from jobs.sync_tomticket import SyncJob
 from jobs.sync_tomticket import _format_api_datetime
-from database.models import TicketDetail, TicketReply
+from database.models import SyncRun, TicketDetail, TicketReply
+from services.tomticket import TomTicketRateLimitError
 from datetime import datetime, timezone
 
 
@@ -75,3 +76,26 @@ def test_incremental_datetime_assumes_naive_value_is_utc():
     reference = datetime(2026, 12, 1, 3, 0, 0)
 
     assert _format_api_datetime(reference) == "2026-12-01 00:00:00-0300"
+
+
+def test_rate_limit_failure_marks_sync_as_failed(monkeypatch, tmp_path):
+    settings = Settings(tomticket_api_token="secret", sqlite_database_path=str(tmp_path / "test.db"))
+    repository = Repository(settings.database_path)
+    job = SyncJob(settings, repository)
+    monkeypatch.setattr(
+        job.client,
+        "get_ticket_custom_fields",
+        lambda: (_ for _ in ()).throw(TomTicketRateLimitError("HTTP 429 after retries")),
+    )
+
+    try:
+        job.run()
+    except TomTicketRateLimitError:
+        pass
+    else:
+        raise AssertionError("Expected the exhausted rate limit to fail the sync")
+
+    with repository.session() as session:
+        run = session.query(SyncRun).one()
+        assert run.status == "failed"
+        assert "429" in run.mensagem_erro

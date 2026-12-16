@@ -80,3 +80,46 @@ def test_ticket_list_follows_all_pages(monkeypatch):
         "ticket-1", "ticket-2", "ticket-3", "ticket-4", "ticket-5"
     ]
     assert requested_pages == [1, 2, 3]
+
+
+def test_ticket_list_skips_duplicates_and_continues_pages(monkeypatch):
+    client = TomTicketClient("https://api.tomticket.com/v2.0", "secret")
+    pages = {
+        1: {"data": [{"id": "ticket-1"}, {"id": "ticket-2"}], "next_page": 2},
+        2: {"data": [{"id": "ticket-2"}, {"id": "ticket-3"}], "next_page": 3},
+        3: {"data": [{"id": "ticket-4"}], "next_page": None},
+    }
+    requested_pages = []
+
+    def fake_get(_path, params=None):
+        requested_pages.append(params["page"])
+        return pages[params["page"]]
+
+    monkeypatch.setattr(client, "_get", fake_get)
+
+    tickets = list(client.iter_tickets(page_size=2))
+
+    assert [ticket["id"] for ticket in tickets] == [
+        "ticket-1", "ticket-2", "ticket-3", "ticket-4"
+    ]
+    assert requested_pages == [1, 2, 3]
+
+
+def test_ticket_list_uses_pages_metadata_when_page_is_short(monkeypatch):
+    client = TomTicketClient("https://api.tomticket.com/v2.0", "secret")
+    pages = {
+        1: {"data": [{"id": "ticket-1"}], "pages": 2},
+        2: {"data": [{"id": "ticket-2"}], "pages": 2},
+    }
+    requested_pages = []
+
+    def fake_get(_path, params=None):
+        requested_pages.append(params["page"])
+        return pages[params["page"]]
+
+    monkeypatch.setattr(client, "_get", fake_get)
+
+    tickets = list(client.iter_tickets(page_size=50))
+
+    assert [ticket["id"] for ticket in tickets] == ["ticket-1", "ticket-2"]
+    assert requested_pages == [1, 2]
