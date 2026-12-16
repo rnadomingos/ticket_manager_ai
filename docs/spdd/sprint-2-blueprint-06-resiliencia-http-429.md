@@ -1,6 +1,6 @@
 # Blueprint 06 - Resiliência HTTP para limite de requisições 429
 
-> Status: **Aguardando aprovação**  
+> Status: **Concluído**  
 > Escopo: integração TomTicket - tratamento de rate limit e HTTP 429  
 > Dependência: cliente HTTP da Sprint 1 e sincronização incremental/completa já implementados  
 > Regra SPDD: nenhuma implementação deste escopo deve começar antes da aprovação explícita deste blueprint.
