@@ -3,7 +3,7 @@ from datetime import date, datetime, time, timedelta
 from typing import Iterable
 
 import pandas as pd
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from database.models import Tecnico, Ticket, TicketDetail, TicketReply
 from database.repository import Repository
@@ -60,7 +60,14 @@ def load_tickets(repository: Repository, filters: DashboardFilters) -> list[Tick
         )
 
         if tecnicos:
-            statement = statement.where(Ticket.tecnico_nome.in_(tecnicos))
+            technician_conditions = [Ticket.tecnico_nome.in_(tecnicos)]
+            technician_conditions.append(
+                Ticket.tecnico_nome.is_(None)
+                | (func.trim(Ticket.tecnico_nome) == "")
+            )
+            statement = statement.where(
+                technician_conditions[0] | technician_conditions[1]
+            )
         if categorias:
             statement = statement.where(Ticket.categoria_nome.in_(categorias))
         prioridades = filters.prioridades if filters.prioridades is not None else (
@@ -244,7 +251,11 @@ def without_recent_update(tickets: Iterable[Ticket], reference: date, days: int 
 
 
 def average_satisfaction(tickets: Iterable[Ticket]) -> float | None:
-    values = [ticket.avaliacao_nota for ticket in tickets if ticket.avaliacao_nota is not None]
+    values = [
+        ticket.avaliacao_nota
+        for ticket in tickets
+        if ticket.data_fechamento is not None and ticket.avaliacao_nota is not None
+    ]
     return sum(values) / len(values) if values else None
 
 
@@ -263,6 +274,46 @@ def category_distribution(tickets: Iterable[Ticket]) -> dict[str, int]:
         name = ticket.categoria_nome.strip() if ticket.categoria_nome and ticket.categoria_nome.strip() else "Sem categoria"
         distribution[name] = distribution.get(name, 0) + 1
     return dict(sorted(distribution.items(), key=lambda item: item[0].casefold()))
+
+
+def department_protocol_distribution(tickets: Iterable[Ticket]) -> dict[str, int]:
+    protocols_by_department: dict[str, set[str]] = {}
+    for ticket in tickets:
+        protocol = ticket.protocol.strip() if ticket.protocol else ""
+        if not protocol:
+            continue
+        department = (
+            ticket.departamento_nome.strip()
+            if ticket.departamento_nome and ticket.departamento_nome.strip()
+            else "Sem departamento"
+        )
+        protocols_by_department.setdefault(department, set()).add(protocol)
+    return {
+        department: len(protocols)
+        for department, protocols in sorted(
+            protocols_by_department.items(), key=lambda item: item[0].casefold()
+        )
+    }
+
+
+def executive_entity_counts(tickets: Iterable[Ticket]) -> dict[str, int]:
+    values: dict[str, set[str]] = {
+        "Protocolo": set(),
+        "Cliente": set(),
+        "Categoria": set(),
+        "Departamento": set(),
+    }
+    for ticket in tickets:
+        dimensions = (
+            ("Protocolo", ticket.protocol),
+            ("Cliente", ticket.cliente_nome),
+            ("Categoria", ticket.categoria_nome),
+            ("Departamento", ticket.departamento_nome),
+        )
+        for label, value in dimensions:
+            if value and value.strip():
+                values[label].add(value.strip())
+    return {label: len(items) for label, items in values.items()}
 
 
 def priority_distribution(tickets: Iterable[Ticket]) -> dict[str, int]:
@@ -314,12 +365,148 @@ def backlog_by_day(tickets: Iterable[Ticket], start: date, end: date) -> pd.Data
     return pd.DataFrame(rows)
 
 
-def kpi_summary(tickets: Iterable[Ticket]) -> dict[str, int | float | dict[str, int] | None]:
+def resolution_rate(tickets: Iterable[Ticket]) -> float | None:
+    ticket_list = list(tickets)
+    resolved = count_resolved(ticket_list)
+    open_count = count_open(ticket_list)
+    denominator = resolved + open_count
+    return round(resolved / denominator * 100, 1) if denominator else None
+
+
+def executive_aging_summary(tickets: Iterable[Ticket], reference: date) -> dict[str, int]:
+    ticket_list = list(tickets)
+    ages = [age for ticket in ticket_list if (age := ticket_age_days(ticket, reference)) is not None]
+    return {
+        "backlog": len(ages),
+        "backlog_30": sum(age > 30 for age in ages),
+        "backlog_90": sum(age > 90 for age in ages),
+        "backlog_180": sum(age > 180 for age in ages),
+    }
+
+
+def critical_backlog_count(tickets: Iterable[Ticket], reference: date) -> int:
+    count = 0
+    for ticket in tickets:
+        if ticket.data_fechamento is not None:
+            continue
+        age = ticket_age_days(ticket, reference)
+        critical_priority = translate_priority(ticket.prioridade).casefold() == "crítica"
+        overdue = ticket.prazo is not None and ticket.prazo.date() < reference
+        aged_over_180 = age is not None and age > 180
+        if critical_priority or overdue or aged_over_180:
+            count += 1
+    return count
+
+
+def health_score(tickets: Iterable[Ticket], reference: date) -> dict[str, str | None]:
+    aging = executive_aging_summary(tickets, reference)
+    satisfaction = average_satisfaction(tickets)
+
+    if aging["backlog_180"] > 10:
+        state = "Crítica"
+    elif aging["backlog_90"] > 20:
+        state = "Atenção"
+    elif aging["backlog_180"] == 0:
+        state = "Excelente" if satisfaction is not None and satisfaction >= 4.8 else "Dados insuficientes"
+    elif 1 <= aging["backlog_180"] <= 10:
+        state = "Boa"
+    else:
+        state = "Dados insuficientes"
+
+    return {
+        "estado": state,
+        "satisfacao": f"{satisfaction:.1f}" if satisfaction is not None else None,
+        "backlog_90": str(aging["backlog_90"]),
+        "backlog_180": str(aging["backlog_180"]),
+    }
+
+
+def backlog_by_month(tickets: Iterable[Ticket], start: date, end: date) -> pd.DataFrame:
+    ticket_list = list(tickets)
+    rows = []
+    year, month = start.year, start.month
+    while (year, month) <= (end.year, end.month):
+        if month == 12:
+            next_year, next_month = year + 1, 1
+        else:
+            next_year, next_month = year, month + 1
+        month_end = date(next_year, next_month, 1) - timedelta(days=1)
+        cutoff = datetime.combine(month_end, time.max)
+        backlog = sum(
+            ticket.data_abertura is not None
+            and ticket.data_abertura <= cutoff
+            and (ticket.data_fechamento is None or ticket.data_fechamento > cutoff)
+            for ticket in ticket_list
+        )
+        rows.append({"mes": date(year, month, 1), "backlog": backlog})
+        year, month = next_year, next_month
+    return pd.DataFrame(rows)
+
+
+def opened_closed_by_month(tickets: Iterable[Ticket], start: date, end: date) -> pd.DataFrame:
+    ticket_list = list(tickets)
+    opened: dict[date, int] = {}
+    closed: dict[date, int] = {}
+    year, month = start.year, start.month
+    while (year, month) <= (end.year, end.month):
+        key = date(year, month, 1)
+        opened[key] = 0
+        closed[key] = 0
+        if month == 12:
+            year, month = year + 1, 1
+        else:
+            month += 1
+
+    for ticket in ticket_list:
+        if ticket.data_abertura and start <= ticket.data_abertura.date() <= end:
+            key = date(ticket.data_abertura.year, ticket.data_abertura.month, 1)
+            opened[key] = opened.get(key, 0) + 1
+        if ticket.data_fechamento and start <= ticket.data_fechamento.date() <= end:
+            key = date(ticket.data_fechamento.year, ticket.data_fechamento.month, 1)
+            closed[key] = closed.get(key, 0) + 1
+
+    return pd.DataFrame({
+        "mes": list(opened),
+        "abertos": [opened[key] for key in opened],
+        "fechados": [closed[key] for key in closed],
+    })
+
+
+def category_status_heatmap(tickets: Iterable[Ticket]) -> pd.DataFrame:
+    ticket_list = list(tickets)
+    categories = sorted({
+        ticket.categoria_nome.strip() if ticket.categoria_nome and ticket.categoria_nome.strip() else "Sem categoria"
+        for ticket in ticket_list
+        if ticket.data_fechamento is None
+    }, key=str.casefold)
+    statuses = sorted({
+        ticket.status_nome.strip() if ticket.status_nome and ticket.status_nome.strip() else "Sem status"
+        for ticket in ticket_list
+        if ticket.data_fechamento is None
+    }, key=str.casefold)
+    categories = categories or ["Sem categoria"]
+    statuses = statuses or ["Sem status"]
+    values = pd.DataFrame(0, index=categories, columns=statuses)
+    for ticket in ticket_list:
+        if ticket.data_fechamento is not None:
+            continue
+        category = ticket.categoria_nome.strip() if ticket.categoria_nome and ticket.categoria_nome.strip() else "Sem categoria"
+        status = ticket.status_nome.strip() if ticket.status_nome and ticket.status_nome.strip() else "Sem status"
+        if category not in values.index:
+            values.loc[category] = 0
+        if status not in values.columns:
+            values[status] = 0
+        values.loc[category, status] += 1
+    return values
+
+
+def kpi_summary(tickets: Iterable[Ticket]) -> dict[str, int | float | dict[str, int] | str | None]:
     ticket_list = list(tickets)
     return {
         "abertos": count_open(ticket_list),
         "resolvidos": count_resolved(ticket_list),
         "backlog": count_open(ticket_list),
+        "taxa_resolucao": resolution_rate(ticket_list),
         "tempo_medio_resolucao": average_resolution(ticket_list),
         "satisfacao": average_satisfaction(ticket_list),
         "sla": sla_distribution(ticket_list),

@@ -19,6 +19,14 @@ from services.indicadores import (
     aging_distribution,
     aging_summary,
     without_recent_update,
+    backlog_by_month,
+    category_status_heatmap,
+    critical_backlog_count,
+    department_protocol_distribution,
+    executive_entity_counts,
+    executive_aging_summary,
+    health_score,
+    opened_closed_by_month,
     ticket_age_days,
 )
 
@@ -40,7 +48,10 @@ else:
     start_date = date.today() - timedelta(days=29)
     end_date = date.today()
 
-tecnicos = st.sidebar.multiselect("Técnico", options["tecnicos"], default=options["tecnicos_ativos"])
+technicians = list(options["tecnicos"])
+if "Sem técnico" not in technicians:
+    technicians.append("Sem técnico")
+tecnicos = st.sidebar.multiselect("Técnico", technicians, default=options["tecnicos_ativos"])
 categorias = st.sidebar.multiselect("Categoria", options["categorias"])
 prioridades = st.sidebar.multiselect("Prioridade", sorted(set(options["prioridades"]), key=str.casefold))
 situacoes = st.sidebar.multiselect("Situação", options["situacoes"])
@@ -57,97 +68,164 @@ filters = DashboardFilters(
 )
 tickets = load_tickets(repository, filters)
 summary = kpi_summary(tickets)
+executive_aging = executive_aging_summary(tickets, date.today())
+health = health_score(tickets, date.today())
 
-protocols = {ticket.protocol for ticket in tickets if ticket.protocol}
-clients = {ticket.cliente_nome for ticket in tickets if ticket.cliente_nome}
-categories = {ticket.categoria_nome for ticket in tickets if ticket.categoria_nome}
-departments = {ticket.departamento_nome for ticket in tickets if ticket.departamento_nome}
+state_colors = {
+    "Excelente": "#2E7D32",
+    "Boa": "#66A182",
+    "Atenção": "#F9A825",
+    "Crítica": "#C62828",
+    "Dados insuficientes": "#757575",
+}
+health_state = health["estado"] or "Dados insuficientes"
+left, right = st.columns([1, 3])
+with left:
+    st.markdown(
+        f"""
+        <div style="border-left: 8px solid {state_colors[health_state]}; padding: 12px 16px;">
+            <div style="font-size: 0.9rem;">Health Score</div>
+            <div style="font-size: 1.8rem; font-weight: 600;">{health_state}</div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    st.caption(
+        f"Backlog >90: {health['backlog_90']} | Backlog >180: {health['backlog_180']}"
+        + (f" | Satisfação: {health['satisfacao']}" if health["satisfacao"] else " | Satisfação: Indisponível")
+    )
 
-columns = st.columns(4)
-columns[0].metric("Chamados abertos", summary["abertos"])
-columns[1].metric("Chamados resolvidos", summary["resolvidos"])
-columns[2].metric("Backlog", summary["backlog"], help="Mesma regra dos chamados abertos neste período")
-columns[3].metric("SLA com dados", sum(summary["sla"].values()) if summary["sla"] else 0)
+with right:
+    rate = f"{summary['taxa_resolucao']:.1f}%" if summary["taxa_resolucao"] is not None else "Indisponível"
+    satisfaction = f"{summary['satisfacao']:.1f}" if summary["satisfacao"] is not None else "Indisponível"
+    cards = st.columns(4)
+    cards[0].metric("Backlog Total", summary["backlog"], help="Chamados sem data de fechamento")
+    cards[1].metric("Chamados Fechados", summary["resolvidos"], help="Fechamentos dentro do período selecionado")
+    cards[2].metric("Taxa de Resolução", rate, help="Chamados fechados divididos por fechados + backlog atual no conjunto filtrado")
+    cards[3].metric("Satisfação Média", satisfaction, help="Média das avaliações dos chamados fechados no período")
 
-columns = st.columns(4)
-columns[0].metric("Protocolos", len(protocols))
-columns[1].metric("Clientes", len(clients))
-columns[2].metric("Categorias", len(categories))
-columns[3].metric("Departamentos", len(departments))
-
-aging = aging_summary(tickets, date.today())
-columns = st.columns(4)
-columns[0].metric("Age médio", f"{aging['idade_media']:.1f} dias" if aging["idade_media"] is not None else "Indisponível")
-columns[1].metric("Mais de 30 dias", aging["abertos_30_dias"])
-columns[2].metric("Mais de 60 dias", aging["abertos_60_dias"])
-columns[3].metric("Sem atualização há 7+ dias", without_recent_update(tickets, date.today(), 7))
+cards = st.columns(4)
+cards[0].metric("Backlog >30 dias", executive_aging["backlog_30"])
+cards[1].metric("Backlog >90 dias", executive_aging["backlog_90"])
+cards[2].metric("Backlog >180 dias", executive_aging["backlog_180"])
+cards[3].metric("Backlog Crítico", critical_backlog_count(tickets, date.today()), help="Prioridade crítica, prazo vencido ou idade acima de 180 dias")
 
 if not tickets:
     st.info("Nenhum chamado encontrado para os filtros selecionados.")
 else:
-    evolution = evolution_by_day(tickets, start_date, end_date)
-    backlog = backlog_by_day(tickets, start_date, end_date)
-
     left, right = st.columns(2)
     with left:
-        fig = px.line(evolution, x="data", y=["abertos", "resolvidos"], markers=True, title="Evolução de chamados")
-        fig.update_layout(xaxis_title="Data", yaxis_title="Quantidade", legend_title="Série")
+        monthly_backlog = backlog_by_month(tickets, start_date, end_date)
+        fig = go.Figure(go.Scatter(
+            x=monthly_backlog["mes"],
+            y=monthly_backlog["backlog"],
+            mode="lines+markers",
+            fill="tozeroy",
+            name="Backlog",
+        ))
+        fig.update_layout(title="Backlog ao fim de cada mês", xaxis_title="Mês", yaxis_title="Chamados")
         st.plotly_chart(fig, use_container_width=True)
 
     with right:
-        fig = go.Figure(go.Scatter(x=backlog["data"], y=backlog["backlog"], fill="tozeroy", name="Backlog"))
-        fig.update_layout(title="Backlog diário", xaxis_title="Data", yaxis_title="Chamados")
+        monthly_events = opened_closed_by_month(tickets, start_date, end_date)
+        fig = go.Figure()
+        fig.add_bar(x=monthly_events["mes"], y=monthly_events["abertos"], name="Abertos")
+        fig.add_bar(x=monthly_events["mes"], y=monthly_events["fechados"], name="Fechados")
+        fig.update_layout(title="Abertos x Fechados", barmode="group", xaxis_title="Mês", yaxis_title="Chamados")
         st.plotly_chart(fig, use_container_width=True)
 
-    left, middle, right = st.columns(3)
-    with left:
-        categories = category_distribution(tickets)
-        fig = px.treemap(names=list(categories.keys()), parents=[""] * len(categories), values=list(categories.values()), title="Chamados por Categoria")
-        st.plotly_chart(fig, use_container_width=True)
-
-    with middle:
-        priorities = priority_distribution(tickets)
-        fig = px.pie(names=list(priorities.keys()), values=list(priorities.values()), title="Chamados por prioridade", hole=0.45)
-        st.plotly_chart(fig, use_container_width=True)
-
-    with right:
-        department_counts = {}
-        for ticket in tickets:
-            department = ticket.departamento_nome.strip() if ticket.departamento_nome and ticket.departamento_nome.strip() else "Sem departamento"
-            department_counts[department] = department_counts.get(department, 0) + 1
-        fig = px.pie(names=list(department_counts.keys()), values=list(department_counts.values()), title="Departamento por Protocolo", hole=0.45)
-        st.plotly_chart(fig, use_container_width=True)
-
-    sla = summary["sla"]
-    if sla:
-        fig = px.bar(x=list(sla.keys()), y=list(sla.values()), title="Distribuição de SLA")
-        fig.update_layout(xaxis_title="Status SLA", yaxis_title="Chamados")
-        st.plotly_chart(fig, use_container_width=True)
-
-    aging_buckets = aging_distribution(tickets, date.today())
-    fig = px.bar(
-        x=list(aging_buckets.values()),
-        y=list(aging_buckets.keys()),
-        orientation="h",
-        title="Aging dos chamados abertos",
+    heatmap = category_status_heatmap(tickets)
+    fig = px.imshow(
+        heatmap,
+        labels={"x": "Status", "y": "Categoria", "color": "Chamados"},
+        text_auto=True,
+        aspect="auto",
+        color_continuous_scale="Blues",
     )
-    fig.update_layout(xaxis_title="Chamados", yaxis_title="Faixa de idade")
+    fig.update_layout(title="Chamados abertos por Categoria x Status")
     st.plotly_chart(fig, use_container_width=True)
 
-    st.subheader("Chamados detalhados")
-    table = [{
-        "Protocolo": ticket.protocol or "",
-        "Assunto": ticket.assunto or "",
-        "Cliente": ticket.cliente_nome or "",
-        "Categoria": ticket.categoria_nome or "",
-        "Departamento": ticket.departamento_nome or "",
-        "Prioridade": translate_priority(ticket.prioridade),
-        "Situação": ticket.situacao_nome or "",
-        "Status": ticket.status_nome or "",
-        "Técnico": ticket.tecnico_nome or "",
-        "Abertura": ticket.data_abertura,
-        "Prazo": ticket.prazo,
-        "Fechamento": ticket.data_fechamento,
-        "Age (dias)": ticket_age_days(ticket, date.today()) if ticket.data_fechamento is None else "",
-    } for ticket in tickets]
-    st.dataframe(table, use_container_width=True, hide_index=True)
+
+category_counts = category_distribution(tickets)
+department_counts = department_protocol_distribution(tickets)
+entity_counts = executive_entity_counts(tickets)
+
+category_panel, department_panel = st.columns([2, 1])
+with category_panel:
+    st.markdown("#### Chamados por Categoria")
+    if category_counts:
+        fig = px.treemap(
+            names=list(category_counts.keys()),
+            parents=[""] * len(category_counts),
+            values=list(category_counts.values()),
+            color_discrete_sequence=px.colors.qualitative.Set3,
+        )
+        fig.update_traces(
+            textinfo="label+value",
+            hovertemplate="%{label}<br>Chamados: %{value}<extra></extra>",
+        )
+        fig.update_layout(height=390, margin={"l": 8, "r": 8, "t": 8, "b": 8})
+        st.plotly_chart(fig, use_container_width=True)
+    else:
+        st.info("Sem chamados para exibir por categoria.")
+
+with department_panel:
+    st.markdown("#### Departamento por Protocolo")
+    if department_counts:
+        fig = px.pie(
+            names=list(department_counts.keys()),
+            values=list(department_counts.values()),
+            hole=0.5,
+            color_discrete_sequence=px.colors.qualitative.Pastel,
+        )
+        fig.update_traces(
+            textposition="inside",
+            textinfo="label+percent",
+            hovertemplate="%{label}<br>Protocolos: %{value}<extra></extra>",
+        )
+        fig.update_layout(
+            height=270,
+            showlegend=False,
+            margin={"l": 8, "r": 8, "t": 8, "b": 8},
+        )
+        st.plotly_chart(fig, use_container_width=True)
+    else:
+        st.info("Sem protocolos para exibir por departamento.")
+
+    entity_labels = ("Protocolo", "Cliente", "Categoria", "Departamento")
+    for row_start in (0, 2):
+        count_columns = st.columns(2)
+        for column, label in zip(count_columns, entity_labels[row_start:row_start + 2]):
+            value = entity_counts[label]
+            display_value = f"{value / 1000:.1f}".replace(".", ",") + " mil" if value >= 1000 else f"{value:,}".replace(",", ".")
+            with column:
+                st.markdown(
+                    f"""
+                    <div style="background: #FCE4EC; color: #3E2430; border-radius: 8px;
+                                padding: 12px; min-height: 84px; margin-bottom: 12px;
+                                box-sizing: border-box;">
+                        <div style="font-size: 0.85rem;">{label}</div>
+                        <div style="font-size: 1.45rem; font-weight: 600;">{display_value}</div>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
+
+if tickets:
+    with st.expander("Chamados detalhados", expanded=False):
+        table = [{
+            "Protocolo": ticket.protocol or "",
+            "Assunto": ticket.assunto or "",
+            "Cliente": ticket.cliente_nome or "",
+            "Categoria": ticket.categoria_nome or "",
+            "Departamento": ticket.departamento_nome or "",
+            "Prioridade": translate_priority(ticket.prioridade),
+            "Situação": ticket.situacao_nome or "",
+            "Status": ticket.status_nome or "",
+            "Técnico": ticket.tecnico_nome or "",
+            "Abertura": ticket.data_abertura,
+            "Prazo": ticket.prazo,
+            "Fechamento": ticket.data_fechamento,
+            "Age (dias)": ticket_age_days(ticket, date.today()) if ticket.data_fechamento is None else "",
+        } for ticket in tickets]
+        st.dataframe(table, use_container_width=True, hide_index=True)
