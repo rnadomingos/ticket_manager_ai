@@ -19,12 +19,17 @@ from config.compras import (
 class DashboardFilters:
     start_date: date
     end_date: date
-    tecnico: str | None = None
-    categoria: str | None = None
-    prioridade: str | None = None
-    situacao_status: str | None = None
-    situacao: str | None = None
-    status: str | None = None
+    tecnico: str | list[str] | None = None
+    categoria: str | list[str] | None = None
+    prioridade: str | list[str] | None = None
+    situacao_status: str | list[str] | None = None
+    situacao: str | list[str] | None = None
+    status: str | list[str] | None = None
+    tecnicos: list[str] | None = None
+    categorias: list[str] | None = None
+    prioridades: list[str] | None = None
+    situacoes: list[str] | None = None
+    statuses: list[str] | None = None
 
 
 def default_filters(today: date | None = None) -> DashboardFilters:
@@ -41,32 +46,47 @@ def load_tickets(repository: Repository, filters: DashboardFilters) -> list[Tick
             (Ticket.data_fechamento.is_(None) & (Ticket.data_abertura <= end))
             | ((Ticket.data_fechamento >= start) & (Ticket.data_fechamento <= end))
         )
-        if filters.tecnico and filters.tecnico != "Todos":
-            statement = statement.where(Ticket.tecnico_nome == filters.tecnico)
-        if filters.categoria and filters.categoria != "Todas":
-            statement = statement.where(Ticket.categoria_nome == filters.categoria)
-        if filters.prioridade and filters.prioridade != "Todas":
+        tecnicos = filters.tecnicos if filters.tecnicos is not None else (
+            [filters.tecnico] if isinstance(filters.tecnico, str) and filters.tecnico != "Todos" else None
+        )
+        categorias = filters.categorias if filters.categorias is not None else (
+            [filters.categoria] if isinstance(filters.categoria, str) and filters.categoria != "Todas" else None
+        )
+        situacoes = filters.situacoes if filters.situacoes is not None else (
+            [filters.situacao] if isinstance(filters.situacao, str) and filters.situacao != "Todas" else None
+        )
+        statuses = filters.statuses if filters.statuses is not None else (
+            [filters.status] if isinstance(filters.status, str) and filters.status not in (None, "Todos") else None
+        )
+
+        if tecnicos:
+            statement = statement.where(Ticket.tecnico_nome.in_(tecnicos))
+        if categorias:
+            statement = statement.where(Ticket.categoria_nome.in_(categorias))
+        prioridades = filters.prioridades if filters.prioridades is not None else (
+            [filters.prioridade] if isinstance(filters.prioridade, str) and filters.prioridade != "Todas" else None
+        )
+        if prioridades:
             reverse_priority = {"Baixa": "1", "Média": "2", "Alta": "3", "Crítica": "4"}
-            priority_code = reverse_priority.get(filters.prioridade, filters.prioridade)
-            priority_label = filters.prioridade
-            if priority_code == "1":
-                priority_label = "Baixa"
-            elif priority_code == "2":
-                priority_label = "Média"
-            elif priority_code == "3":
-                priority_label = "Alta"
-            elif priority_code == "4":
-                priority_label = "Crítica"
-            statement = statement.where(Ticket.prioridade.in_([priority_code, priority_label]))
-        if filters.situacao_status and filters.situacao_status != "Todas":
+            priority_values = []
+            for prioridade in prioridades:
+                priority_code = reverse_priority.get(prioridade, prioridade)
+                priority_label = {"1": "Baixa", "2": "Média", "3": "Alta", "4": "Crítica"}.get(priority_code, prioridade)
+                priority_values.extend([priority_code, priority_label])
+            statement = statement.where(Ticket.prioridade.in_(sorted(set(priority_values))))
+        if isinstance(filters.situacao_status, str) and filters.situacao_status != "Todas":
             statement = statement.where(
                 (Ticket.situacao_nome == filters.situacao_status)
                 | (Ticket.status_nome == filters.situacao_status)
             )
-        if filters.situacao and filters.situacao != "Todas":
-            statement = statement.where(Ticket.situacao_nome == filters.situacao)
-        if filters.status and filters.status != "Todos":
-            statement = statement.where(Ticket.status_nome == filters.status)
+        if isinstance(filters.situacao_status, list) and filters.situacao_status:
+            statement = statement.where(
+                Ticket.situacao_nome.in_(filters.situacao_status)
+            )
+        if situacoes:
+            statement = statement.where(Ticket.situacao_nome.in_(situacoes))
+        if statuses:
+            statement = statement.where(Ticket.status_nome.in_(statuses))
         return list(session.scalars(statement).all())
 
 
@@ -79,9 +99,21 @@ def load_filter_options(repository: Repository) -> dict[str, list[str]]:
         unique = sorted({value.strip() for value in values if value and value.strip()}, key=str.casefold)
         return unique
 
+    active_names = [tecnico.nome for tecnico in tecnicos if tecnico.nome and tecnico.ativo]
+    if not tecnicos:
+        active_names = options(ticket.tecnico_nome for ticket in tickets)
+    inactive_names = [tecnico.nome for tecnico in tecnicos if tecnico.nome and not tecnico.ativo]
+    catalog_names = {tecnico.nome for tecnico in tecnicos if tecnico.nome}
+    names_without_registration = sorted(
+        {ticket.tecnico_nome.strip() for ticket in tickets if ticket.tecnico_nome and ticket.tecnico_nome.strip() and ticket.tecnico_nome.strip() not in catalog_names},
+        key=str.casefold,
+    )
     return {
         "tecnicos": [tecnico.nome for tecnico in tecnicos if tecnico.nome]
         or options(ticket.tecnico_nome for ticket in tickets),
+        "tecnicos_ativos": active_names,
+        "tecnicos_inativos": inactive_names,
+        "tecnicos_sem_cadastro": names_without_registration,
         "categorias": options(ticket.categoria_nome for ticket in tickets),
         "prioridades": [translate_priority(value) for value in options(ticket.prioridade for ticket in tickets)],
         "situacoes": options(ticket.situacao_nome for ticket in tickets),

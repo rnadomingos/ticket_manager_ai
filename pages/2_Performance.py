@@ -31,18 +31,18 @@ else:
     start_date = date.today() - timedelta(days=29)
     end_date = date.today()
 
-tecnico = st.sidebar.selectbox("Técnico", ["Todos", *options["tecnicos"]])
-categoria = st.sidebar.selectbox("Categoria", ["Todas", *options["categorias"]])
-situacao = st.sidebar.selectbox("Situação", ["Todas", *options["situacoes"]])
-status = st.sidebar.selectbox("Status", ["Todos", *options["status"]])
+tecnicos = st.sidebar.multiselect("Técnico", options["tecnicos"], default=options["tecnicos_ativos"])
+categorias = st.sidebar.multiselect("Categoria", options["categorias"])
+situacoes = st.sidebar.multiselect("Situação", options["situacoes"])
+statuses = st.sidebar.multiselect("Status", options["status"])
 
 filters = DashboardFilters(
     start_date=start_date,
     end_date=end_date,
-    tecnico=tecnico,
-    categoria=categoria,
-    situacao=situacao,
-    status=status,
+    tecnicos=tecnicos,
+    categorias=categorias,
+    situacoes=situacoes,
+    statuses=statuses,
 )
 frame, totals = performance_summary(repository, filters)
 daily, interaction_table = agent_interactions_by_day(repository, filters)

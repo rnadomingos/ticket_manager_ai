@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime, time, timedelta, timezone
 
 from config.settings import Settings
+from database.models import Tecnico
 from database.repository import Repository
 from services.normalizacao import (
     normalizar_detalhe_ticket,
@@ -70,10 +71,11 @@ class SyncJob:
                     tecnico_id = values.get("tecnico_id")
                     tecnico_nome = values.get("tecnico_nome")
                     if tecnico_id and tecnico_nome:
+                        existing = session.get(Tecnico, str(tecnico_id))
                         _, _ = self.repository.upsert_tecnico(session, {
                             "tecnico_id": str(tecnico_id),
                             "nome": str(tecnico_nome),
-                            "ativo": True,
+                            "ativo": existing.ativo if existing is not None else True,
                         })
 
                     categoria_id = values.get("categoria_id")
