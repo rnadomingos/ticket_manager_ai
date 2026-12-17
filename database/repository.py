@@ -100,6 +100,22 @@ class Repository:
                 setattr(ticket, key, value)
         return ticket, created
 
+    def set_tecnico_ativo(self, tecnico_id: str, ativo: bool) -> bool:
+        with self.session() as session:
+            tecnico = session.get(Tecnico, tecnico_id)
+            if tecnico is None:
+                return False
+            tecnico.ativo = ativo
+            session.commit()
+            return True
+
+    def list_tecnicos(self) -> list[Tecnico]:
+        with self.session() as session:
+            tecnicos = list(session.scalars(select(Tecnico).order_by(Tecnico.nome)).all())
+            for tecnico in tecnicos:
+                session.expunge(tecnico)
+            return tecnicos
+
     def upsert_tecnico(self, session: Session, values: dict) -> tuple[Tecnico, bool]:
         tecnico_id = values["tecnico_id"]
         tecnico = session.get(Tecnico, tecnico_id)
