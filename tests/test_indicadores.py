@@ -22,9 +22,19 @@ from services.indicadores import (
     ticket_age_days,
     without_recent_update,
     is_purchase_ticket,
+    resolution_rate,
+    executive_aging_summary,
+    critical_backlog_count,
+    health_score,
+    backlog_by_month,
+    opened_closed_by_month,
+    category_status_heatmap,
     purchase_phase,
     purchase_distribution,
     load_filter_options,
+    load_tickets,
+    department_protocol_distribution,
+    executive_entity_counts,
 )
 
 
@@ -56,6 +66,51 @@ def test_distribution_and_fallbacks():
     assert category_distribution(tickets) == {"ERP": 1, "Sem categoria": 1}
     assert priority_distribution(tickets) == {"Alta": 1, "Sem prioridade": 1}
     assert sla_distribution(tickets) == {"Dentro": 1}
+
+
+def test_executive_category_department_and_entity_aggregations():
+    tickets = [
+        ticket(
+            "1",
+            protocol="P-1",
+            cliente_nome="Cliente A",
+            categoria_nome="ERP",
+            departamento_nome="Operações",
+        ),
+        ticket(
+            "2",
+            protocol="P-1",
+            cliente_nome=" Cliente A ",
+            categoria_nome="ERP",
+            departamento_nome="Operações",
+        ),
+        ticket(
+            "3",
+            protocol="P-2",
+            cliente_nome="Cliente B",
+            categoria_nome=None,
+            departamento_nome=None,
+        ),
+        ticket(
+            "4",
+            protocol=" ",
+            cliente_nome=" ",
+            categoria_nome=" ",
+            departamento_nome="",
+        ),
+    ]
+
+    assert category_distribution(tickets) == {"ERP": 2, "Sem categoria": 2}
+    assert department_protocol_distribution(tickets) == {
+        "Operações": 1,
+        "Sem departamento": 1,
+    }
+    assert executive_entity_counts(tickets) == {
+        "Protocolo": 2,
+        "Cliente": 2,
+        "Categoria": 1,
+        "Departamento": 1,
+    }
 
 
 def test_evolution_and_backlog_fill_empty_days():
@@ -149,6 +204,21 @@ def test_multiple_filters_use_or_within_and_across_dimensions(tmp_path):
     assert {ticket.ticket_id for ticket in load_tickets(repository, filters)} == {"1", "2"}
 
 
+def test_executive_technician_filter_keeps_tickets_without_technician(tmp_path):
+    repository = Repository(tmp_path / "unassigned.db")
+    with repository.session() as session:
+        session.add_all([
+            Ticket(ticket_id="1", tecnico_nome="Ana", data_abertura=datetime(2026, 12, 1)),
+            Ticket(ticket_id="2", tecnico_nome=None, data_abertura=datetime(2026, 12, 2)),
+            Ticket(ticket_id="3", tecnico_nome="   ", data_abertura=datetime(2026, 12, 3)),
+            Ticket(ticket_id="4", tecnico_nome="Bruno", data_abertura=datetime(2026, 12, 4)),
+        ])
+        session.commit()
+
+    tickets = load_tickets(repository, DashboardFilters(date(2026, 12, 1), date(2026, 12, 31), tecnicos=["Ana"]))
+    assert {ticket.ticket_id for ticket in tickets} == {"1", "2", "3"}
+
+
 def test_priority_translation():
     assert translate_priority("1") == "Baixa"
     assert translate_priority("2") == "Média"
@@ -230,3 +300,63 @@ def test_agent_interactions_by_day(tmp_path):
     assert "Ana" in daily.columns
     assert daily.loc[daily["data"] == date(2026, 12, 2), "Ana"].iloc[0] == 2
     assert table["interacoes"].sum() == 2
+
+
+def test_executive_resolution_and_aging_rules():
+    reference = date(2026, 12, 31)
+    tickets = [
+        ticket("1", data_abertura=datetime(2026, 11, 1), data_fechamento=datetime(2026, 12, 10)),
+        ticket("2", data_abertura=datetime(2026, 12, 1), data_fechamento=None),
+        ticket("3", data_abertura=datetime(2026, 10, 1), data_fechamento=None),
+    ]
+
+    assert resolution_rate(tickets) == 33.3
+    assert executive_aging_summary(tickets, reference) == {
+        "backlog": 2,
+        "backlog_30": 1,
+        "backlog_90": 1,
+        "backlog_180": 0,
+    }
+
+
+def test_critical_backlog_combines_priority_deadline_and_age():
+    reference = date(2026, 12, 31)
+    tickets = [
+        ticket("1", data_abertura=datetime(2026, 12, 1), prioridade="4"),
+        ticket("2", data_abertura=datetime(2026, 12, 1), prazo=datetime(2026, 12, 30)),
+        ticket("3", data_abertura=datetime(2026, 6, 1), prioridade="2"),
+        ticket("4", data_abertura=datetime(2026, 12, 1), data_fechamento=datetime(2026, 12, 2), prioridade="4"),
+    ]
+
+    assert critical_backlog_count(tickets, reference) == 3
+
+
+def test_health_score_precedence_and_fallback():
+    critical = [ticket("1", data_abertura=datetime(2026, 1, 1), data_fechamento=None) for _ in range(11)]
+    assert health_score(critical, date(2026, 12, 31))["estado"] == "Crítica"
+
+    attention = [ticket(str(i), data_abertura=datetime(2026, 10, 1), data_fechamento=None) for i in range(21)]
+    assert health_score(attention, date(2026, 12, 31))["estado"] == "Atenção"
+
+    excellent = [ticket("1", data_abertura=datetime(2026, 12, 1), data_fechamento=datetime(2026, 12, 31), avaliacao_nota=5)]
+    assert health_score(excellent, date(2026, 12, 31))["estado"] == "Excelente"
+
+    insufficient = [ticket("1", data_abertura=datetime(2026, 12, 1), data_fechamento=None, avaliacao_nota=None)]
+    assert health_score(insufficient, date(2026, 12, 31))["estado"] == "Dados insuficientes"
+
+
+def test_monthly_backlog_events_and_category_status_heatmap():
+    tickets = [
+        ticket("1", data_abertura=datetime(2026, 11, 1), data_fechamento=datetime(2026, 12, 10), categoria_nome="ERP", status_nome="Finalizado"),
+        ticket("2", data_abertura=datetime(2026, 12, 1), data_fechamento=None, categoria_nome="ERP", status_nome="Em andamento"),
+    ]
+
+    monthly_backlog = backlog_by_month(tickets, date(2026, 11, 1), date(2026, 12, 31))
+    assert monthly_backlog["backlog"].tolist() == [1, 1]
+
+    monthly_events = opened_closed_by_month(tickets, date(2026, 11, 1), date(2026, 12, 31))
+    assert monthly_events["abertos"].tolist() == [1, 1]
+    assert monthly_events["fechados"].tolist() == [0, 1]
+
+    heatmap = category_status_heatmap(tickets)
+    assert heatmap.loc["ERP", "Em andamento"] == 1
