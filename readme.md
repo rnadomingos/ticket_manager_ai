@@ -665,11 +665,13 @@ Health Score =
 
 ---
 
-### Inteligência Operacional
+### Inteligência Operacional — evolução futura
 
 - Alertas
 - Gargalos
 - Insights automáticos
+
+> Sprint 3 é oficialmente **Dashboard Executivo**. Os itens desta seção não fazem parte da Sprint 3 e não devem ser confundidos com os KPIs ou visualizações aprovados no blueprint 08.
 
 ## Sprint 4
 
