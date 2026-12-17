@@ -2,7 +2,7 @@ from config.settings import Settings
 from database.repository import Repository
 from jobs.sync_tomticket import SyncJob
 from jobs.sync_tomticket import _format_api_datetime
-from database.models import SyncRun, TicketDetail, TicketReply
+from database.models import SyncRun, Tecnico, TicketDetail, TicketReply
 from services.tomticket import TomTicketRateLimitError
 from datetime import datetime, timezone
 
@@ -11,6 +11,9 @@ def test_sync_registers_success(monkeypatch, tmp_path):
     settings = Settings(tomticket_api_token="secret", sqlite_database_path=str(tmp_path / "test.db"))
     repository = Repository(settings.database_path)
     job = SyncJob(settings, repository)
+    with repository.session() as session:
+        session.add(Tecnico(tecnico_id="5", nome="Ana", ativo=False))
+        session.commit()
 
     monkeypatch.setattr(job.client, "iter_tickets", lambda *args, **kwargs: iter([
         {
@@ -48,6 +51,7 @@ def test_sync_registers_success(monkeypatch, tmp_path):
         assert run.interacoes_recebidas == 2
         assert session.get(TicketDetail, "ticket-1").tipo_infra
         assert session.query(TicketReply).filter_by(ticket_id="ticket-1").count() == 2
+        assert session.get(Tecnico, "5").ativo is False
 
 
 def test_sync_skips_details_before_configured_date(monkeypatch, tmp_path):

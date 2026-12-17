@@ -1,6 +1,6 @@
 from datetime import date, datetime
 
-from database.models import Ticket, TicketDetail, TicketReply
+from database.models import Tecnico, Ticket, TicketDetail, TicketReply
 from database.repository import Repository
 from services.indicadores import (
     DashboardFilters,
@@ -24,6 +24,7 @@ from services.indicadores import (
     is_purchase_ticket,
     purchase_phase,
     purchase_distribution,
+    load_filter_options,
 )
 
 
@@ -106,6 +107,46 @@ def test_ranking_requires_available_values():
     assert ranking(frame, "tempo_medio_resolucao", ascending=True)["tecnico"].tolist() == ["Ana"]
     assert ranking(frame, "satisfacao")["tecnico"].tolist() == ["Ana"]
     assert ranking(frame, "chamados_resolvidos")["tecnico"].tolist() == ["Ana", "Bruno"]
+
+
+def test_active_technician_options_are_separated(tmp_path):
+    repository = Repository(tmp_path / "active-technicians.db")
+    with repository.session() as session:
+        session.add_all([
+            Tecnico(tecnico_id="1", nome="Ana", ativo=True),
+            Tecnico(tecnico_id="2", nome="Bruno", ativo=False),
+            Ticket(ticket_id="1", tecnico_nome="Carlos", data_abertura=datetime(2026, 12, 1)),
+        ])
+        session.commit()
+
+    options = load_filter_options(repository)
+
+    assert options["tecnicos_ativos"] == ["Ana"]
+    assert options["tecnicos_inativos"] == ["Bruno"]
+    assert options["tecnicos_sem_cadastro"] == ["Carlos"]
+
+
+def test_multiple_filters_use_or_within_and_across_dimensions(tmp_path):
+    from services.indicadores import load_tickets
+
+    repository = Repository(tmp_path / "multiple-filters.db")
+    with repository.session() as session:
+        session.add_all([
+            Ticket(ticket_id="1", tecnico_nome="Ana", categoria_nome="ERP", situacao_nome="Em andamento", data_abertura=datetime(2026, 12, 1)),
+            Ticket(ticket_id="2", tecnico_nome="Bruno", categoria_nome="ERP", situacao_nome="Em andamento", data_abertura=datetime(2026, 12, 2)),
+            Ticket(ticket_id="3", tecnico_nome="Carlos", categoria_nome="Redes", situacao_nome="Finalizado", data_abertura=datetime(2026, 12, 3)),
+        ])
+        session.commit()
+
+    filters = DashboardFilters(
+        date(2026, 12, 1),
+        date(2026, 12, 31),
+        tecnicos=["Ana", "Bruno"],
+        categorias=["ERP"],
+        situacoes=["Em andamento"],
+    )
+
+    assert {ticket.ticket_id for ticket in load_tickets(repository, filters)} == {"1", "2"}
 
 
 def test_priority_translation():

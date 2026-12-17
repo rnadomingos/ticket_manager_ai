@@ -1,8 +1,19 @@
 import sqlite3
 
-from database.models import TicketCustomFieldValue, TicketReply
+from database.models import Tecnico, TicketCustomFieldValue, TicketReply
 from database.repository import Repository
 from services.normalizacao import normalizar_detalhe_ticket, normalizar_ticket
+
+
+def test_repository_can_activate_and_deactivate_technician(tmp_path):
+    repository = Repository(tmp_path / "technician-active.db")
+    with repository.session() as session:
+        session.add(Tecnico(tecnico_id="1", nome="Ana", ativo=True))
+        session.commit()
+
+    assert repository.set_tecnico_ativo("1", False)
+    with repository.session() as session:
+        assert session.get(Tecnico, "1").ativo is False
 
 
 def test_repository_is_idempotent(tmp_path):
