@@ -502,3 +502,118 @@ def test_monthly_backlog_events_and_category_status_heatmap():
 
     heatmap = category_status_heatmap(tickets)
     assert heatmap.loc["ERP", "Em andamento"] == 1
+
+from services.indicadores import (
+    bottleneck_classification,
+    bottleneck_cohort,
+    bottleneck_distribution,
+    bottleneck_ranking,
+    bottleneck_status_timing,
+    bottleneck_summary,
+    stale_over_15_days,
+    stale_without_update,
+)
+
+
+def test_bottleneck_classification_normalizes_only_approved_statuses():
+    assert bottleneck_classification(" Stand-by ") == "Stand-by"
+    assert bottleneck_classification("DEPENDÊNCIA DE TERCEIROS") == "Dependência de Terceiros"
+    assert bottleneck_classification(" aguarda cliente ") == "Aguarda Cliente"
+    assert bottleneck_classification("EM ANDAMENTO") == "Em andamento"
+    assert bottleneck_classification(" compras - 2 Cotação ") == "Compras"
+    assert bottleneck_classification("Compras - 5 Compra Efetivada") == "Compras"
+    assert bottleneck_classification("Compras -") is None
+    assert bottleneck_classification("Aguardando cliente") is None
+    assert bottleneck_classification(None) is None
+
+
+def test_bottleneck_cohort_filters_open_period_and_selected_class():
+    reference = date(2026, 12, 31)
+    tickets = [
+        ticket("open", data_abertura=datetime(2026, 12, 1), status_nome="Stand-by"),
+        ticket("closed", data_abertura=datetime(2026, 12, 2), data_fechamento=datetime(2026, 12, 3), status_nome="Em andamento"),
+        ticket("finished", data_abertura=datetime(2026, 12, 4), situacao_nome=" Finalizado ", status_nome="Aguarda Cliente"),
+        ticket("cancelled", data_abertura=datetime(2026, 12, 5), situacao_nome="cancelado", status_nome="Compras - fase"),
+        ticket("outside", data_abertura=datetime(2026, 11, 30), status_nome="Em andamento"),
+        ticket("future", data_abertura=datetime(2027, 1, 1), status_nome="Em andamento"),
+        ticket("missing", data_abertura=None, status_nome="Em andamento"),
+        ticket("other", data_abertura=datetime(2026, 12, 8), status_nome="Status novo"),
+    ]
+
+    assert [item.ticket_id for item in bottleneck_cohort(tickets, date(2026, 12, 1), reference, reference)] == ["open", "other"]
+    assert [item.ticket_id for item in bottleneck_cohort(tickets, date(2026, 12, 1), reference, reference, ["stand-by"])] == ["open"]
+
+
+def test_bottleneck_index_distribution_and_zero_denominator():
+    reference = date(2026, 12, 31)
+    tickets = [
+        ticket("1", status_nome="Stand-by"),
+        ticket("2", status_nome=" compras - 2 cotação "),
+        ticket("3", status_nome="Status desconhecido"),
+    ]
+    summary = bottleneck_summary(tickets, reference)
+
+    assert summary["tickets_elegiveis"] == 3
+    assert summary["tickets_criticos"] == 2
+    assert abs(summary["indice_gargalo"] - 200 / 3) < 1e-10
+    assert bottleneck_distribution(tickets) == {
+        "Em andamento": 0,
+        "Stand-by": 1,
+        "Dependência de Terceiros": 0,
+        "Aguarda Cliente": 0,
+        "Compras": 1,
+    }
+    assert bottleneck_summary([], reference)["indice_gargalo"] is None
+
+
+def test_bottleneck_status_timing_excludes_missing_and_future_dates():
+    reference = date(2026, 12, 31)
+    tickets = [
+        ticket("one", status_nome="Stand-by", status_aplicado_em=datetime(2026, 12, 21)),
+        ticket("two", status_nome="Stand-by", status_aplicado_em=datetime(2026, 12, 11)),
+        ticket("missing", status_nome="Stand-by", status_aplicado_em=None),
+        ticket("future", status_nome="Stand-by", status_aplicado_em=datetime(2027, 1, 1)),
+        ticket("other", status_nome="in progress", status_aplicado_em=datetime(2026, 1, 1)),
+    ]
+    timing = bottleneck_status_timing(tickets, reference).set_index("status")
+
+    standby = timing.loc["Stand-by"]
+    assert standby["chamados"] == 4
+    assert standby["com_tempo"] == 2
+    assert standby["datas_ausentes"] == 2
+    assert standby["tempo_medio_dias"] == 15
+    assert standby["tempo_mediano_dias"] == 15
+    assert standby["tempo_maximo_dias"] == 20
+    assert timing.loc["Em andamento", "chamados"] == 0
+
+
+def test_stale_ticket_evidence_fallback_and_15_day_boundary():
+    reference = date(2026, 12, 31)
+    tickets = [
+        ticket("fallback-old", status_aplicado_em=datetime(2026, 12, 16)),
+        ticket("fallback-new", status_aplicado_em=datetime(2026, 12, 17)),
+        ticket("updated-old", ultima_atualizacao=datetime(2026, 12, 1), status_aplicado_em=datetime(2026, 12, 30)),
+        ticket("updated-new", ultima_atualizacao=datetime(2026, 12, 30), status_aplicado_em=datetime(2026, 12, 1)),
+        ticket("missing", status_aplicado_em=None, ultima_atualizacao=None),
+        ticket("future", ultima_atualizacao=datetime(2027, 1, 1), status_aplicado_em=datetime(2026, 12, 1)),
+        ticket("closed", data_fechamento=datetime(2026, 12, 20), ultima_atualizacao=None),
+    ]
+
+    assert {item.ticket_id for item in stale_without_update(tickets, reference)} == {"missing", "future"}
+    assert {item.ticket_id for item in stale_over_15_days(tickets, reference)} == {"fallback-old", "updated-old"}
+    details = bottleneck_summary(tickets, reference)
+    assert details["sem_atualizacao"] == 2
+    assert details["parados_mais_15_dias"] == 2
+
+
+def test_bottleneck_ranking_breaks_ties_by_mean_then_alphabetical():
+    reference = date(2026, 12, 31)
+    tickets = [
+        ticket("b1", status_nome="Stand-by", status_aplicado_em=datetime(2026, 12, 1)),
+        ticket("b2", status_nome="Aguarda Cliente", status_aplicado_em=datetime(2026, 12, 1)),
+        ticket("a1", status_nome="Compras - fase", status_aplicado_em=datetime(2026, 12, 21)),
+    ]
+
+    ranking = bottleneck_ranking(tickets, reference)
+    assert ranking["status"].tolist() == ["Aguarda Cliente", "Stand-by", "Compras", "Dependência de Terceiros", "Em andamento"]
+    assert ranking["chamados"].tolist() == [1, 1, 1, 0, 0]
