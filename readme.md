@@ -536,7 +536,7 @@ SLA % = SLA_OK / (SLA_OK + SLA_NOK)
 # Sprint 6 – Dashboard Demandas
 
 ## Objetivo
-Identificar origem dos chamados.
+Identificar origem dos chamados por categoria, departamento e solicitante.
 
 ## Categorias
 - NBS
@@ -553,12 +553,14 @@ Identificar origem dos chamados.
 - % representatividade
 - Crescimento mensal
 - Volume por departamento
+- Volume por solicitante
 
 ## Visualizações
 - Pareto
 - Treemap
 - Série temporal
 - Top 10 categorias
+- Top 10 solicitantes
 
 ---
 # Sprint 7 – Dashboard Gargalos
