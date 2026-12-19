@@ -44,6 +44,12 @@ from services.indicadores import (
     sla_summary,
     sla_by_dimension,
     sla_monthly_trend,
+    demand_cohort,
+    demand_distribution,
+    demand_pareto,
+    demand_monthly_series,
+    demand_monthly_growth,
+    demand_summary,
 )
 
 
@@ -370,6 +376,42 @@ def test_sla_grouping_and_trend_use_event_dates():
     assert grouped.loc[0, "resolucao_avaliados"] == 2
     assert set(trend["tipo"]) == {"sla_atendimento", "sla_resolucao"}
     assert set(trend["mes"]) == {date(2026, 12, 1)}
+
+
+def test_demand_cohort_distribution_pareto_and_growth():
+    tickets = [
+        ticket("1", categoria_nome="ERP", departamento_nome="TI", cliente_nome="Maria", data_abertura=datetime(2026, 1, 10)),
+        ticket("2", categoria_nome="ERP", departamento_nome="TI", cliente_nome="Maria", data_abertura=datetime(2026, 1, 20), data_fechamento=datetime(2026, 2, 1)),
+        ticket("3", categoria_nome=None, departamento_nome=None, cliente_nome=None, data_abertura=datetime(2026, 2, 10)),
+        ticket("4", categoria_nome="Redes", data_abertura=datetime(2025, 12, 31)),
+        ticket("5", categoria_nome="Redes", data_abertura=None),
+    ]
+    cohort = demand_cohort(tickets, date(2026, 1, 1), date(2026, 2, 28))
+    distribution = demand_distribution(cohort, "categoria_nome", "Sem categoria")
+    pareto = demand_pareto(cohort)
+    growth = demand_monthly_growth(cohort, date(2026, 1, 1), date(2026, 2, 28))
+    summary = demand_summary(cohort, date(2026, 1, 1), date(2026, 2, 28))
+
+    assert [item.ticket_id for item in cohort] == ["1", "2", "3"]
+    assert distribution == {"ERP": 2, "Sem categoria": 1}
+    assert pareto["acumulado"].tolist() == [2 / 3 * 100, 100.0]
+    assert growth["volume"].tolist() == [2, 1]
+    assert growth["crescimento"].tolist() == [None, -50.0]
+    assert summary["categoria_lider"] == "ERP"
+    assert summary["crescimento_mensal"] == -50.0
+
+
+def test_demand_monthly_series_keeps_top_categories_and_other_total():
+    tickets = [
+        ticket("a", categoria_nome="A", data_abertura=datetime(2026, 1, 1)),
+        ticket("b", categoria_nome="A", data_abertura=datetime(2026, 2, 1)),
+        ticket("c", categoria_nome="B", data_abertura=datetime(2026, 1, 2)),
+        ticket("d", categoria_nome="C", data_abertura=datetime(2026, 2, 2)),
+    ]
+    series = demand_monthly_series(tickets, date(2026, 1, 1), date(2026, 2, 28), top_limit=1)
+
+    assert set(series["categoria"]) == {"A", "Outras categorias"}
+    assert series.groupby("mes")["volume"].sum().tolist() == [2, 2]
 
 
 def test_without_recent_update_uses_last_update_or_status_fallback():
