@@ -637,7 +637,7 @@ Controlar o principal gargalo operacional.
 - Tempo por etapa
 
 ---
-# Home Estratégica
+# Sprint 10 - Home Estratégica
 
 ## Health Score
 
@@ -667,17 +667,7 @@ Health Score =
 
 ---
 
-### Inteligência Operacional — evolução futura
-
-- Alertas
-- Gargalos
-- Insights automáticos
-
-> Sprint 3 é oficialmente **Dashboard Executivo**. Os itens desta seção não fazem parte da Sprint 3 e não devem ser confundidos com os KPIs ou visualizações aprovados no blueprint 08.
-
-## Sprint 4
-
-### IA Conversacional
+### Sprint 11 - IA Conversacional
 
 - Perguntas em linguagem natural
 - Recomendações automáticas
