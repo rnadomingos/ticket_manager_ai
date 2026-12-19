@@ -26,6 +26,7 @@ pages = [
     st.Page("pages/5_SLA.py", title="SLA"),
     st.Page("pages/6_Demandas.py", title="Demandas"),
     st.Page("pages/7_Gargalos.py", title="Dashboard Gargalos"),
+    st.Page("pages/8_RH.py", title="Dashboard RH"),
 ]
 
 st.navigation(pages).run()

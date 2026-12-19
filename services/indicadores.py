@@ -1193,3 +1193,275 @@ def bottleneck_ticket_details(tickets: Iterable[Ticket], reference: date) -> pd.
         "protocolo", "assunto", "tecnico", "categoria", "situacao", "status", "classe_critica",
         "abertura", "ultima_atualizacao", "tempo_em_status_dias", "sem_atualizacao", "parado_mais_15_dias",
     ])
+
+
+RH_CATEGORIES = (
+    "Novo Funcionário",
+    "Movimentação de Funcionário",
+    "Desligamento de Funcionário",
+)
+
+
+def rh_category_classification(category: str | None) -> str | None:
+    """Classifica somente as três categorias RH aprovadas."""
+    normalized = (category or "").strip().casefold()
+    exact = {name.casefold(): name for name in RH_CATEGORIES}
+    return exact.get(normalized)
+
+
+def _rh_as_date(value: datetime | date | None) -> date | None:
+    if isinstance(value, datetime):
+        return value.date()
+    return value if isinstance(value, date) else None
+
+
+def _rh_distinct(tickets: Iterable[Ticket]) -> list[Ticket]:
+    unique: dict[str, Ticket] = {}
+    for ticket in tickets:
+        unique.setdefault(ticket.ticket_id, ticket)
+    return list(unique.values())
+
+
+def _rh_is_open(ticket: Ticket) -> bool:
+    if ticket.data_fechamento is not None:
+        return False
+    for value in (ticket.situacao_nome, ticket.status_nome):
+        if (value or "").strip().casefold() in {"finalizado", "cancelado"}:
+            return False
+    return True
+
+
+def rh_cohort(tickets: Iterable[Ticket], start: date, end: date) -> list[Ticket]:
+    """Chamados RH abertos cuja data de abertura pertence ao período."""
+    cohort = []
+    for ticket in _rh_distinct(tickets):
+        opened = _rh_as_date(ticket.data_abertura)
+        if (
+            _rh_is_open(ticket)
+            and rh_category_classification(ticket.categoria_nome) is not None
+            and opened is not None
+            and start <= opened <= end
+        ):
+            cohort.append(ticket)
+    return cohort
+
+
+def rh_closed_cohort(tickets: Iterable[Ticket], start: date, end: date) -> list[Ticket]:
+    """Chamados RH fechados pela data_fechamento no período."""
+    cohort = []
+    for ticket in _rh_distinct(tickets):
+        closed = _rh_as_date(ticket.data_fechamento)
+        if (
+            rh_category_classification(ticket.categoria_nome) is not None
+            and closed is not None
+            and start <= closed <= end
+        ):
+            cohort.append(ticket)
+    return cohort
+
+
+def _rh_field_value(custom_fields: dict | None, ticket_id: str, label: str) -> str | None:
+    if not custom_fields:
+        return None
+    ticket_fields = custom_fields.get(ticket_id)
+    if ticket_fields is None:
+        return None
+
+    normalized_label = label.strip().casefold()
+    if isinstance(ticket_fields, dict):
+        for field_label, value in ticket_fields.items():
+            if str(field_label).strip().casefold() == normalized_label:
+                if value is None:
+                    return None
+                text = str(value).strip()
+                return text if text else None
+    elif isinstance(ticket_fields, (list, tuple)):
+        for item in ticket_fields:
+            if isinstance(item, dict):
+                field_label = item.get("label") or item.get("field_label")
+                value = item.get("value")
+            else:
+                field_label = getattr(item, "label", None)
+                value = getattr(item, "value", None)
+            if str(field_label or "").strip().casefold() == normalized_label:
+                if value is None:
+                    return None
+                text = str(value).strip()
+                return text if text else None
+    return None
+
+
+def rh_pending_equipment(tickets: Iterable[Ticket], custom_fields: dict | None = None) -> list[Ticket]:
+    """Conta chamados abertos de admissão ou movimentação com campo registrado."""
+    pending = []
+    for ticket in _rh_distinct(tickets):
+        category = rh_category_classification(ticket.categoria_nome)
+        if (
+            _rh_is_open(ticket)
+            and category in {"Novo Funcionário", "Movimentação de Funcionário"}
+            and _rh_field_value(custom_fields, ticket.ticket_id, "Equipamento-Software") is not None
+        ):
+            pending.append(ticket)
+    return pending
+
+
+def rh_pending_accesses(tickets: Iterable[Ticket], custom_fields: dict | None = None) -> list[Ticket]:
+    """Conta chamados abertos de admissão com acessos registrados."""
+    pending = []
+    for ticket in _rh_distinct(tickets):
+        if (
+            rh_category_classification(ticket.categoria_nome) == "Novo Funcionário"
+            and _rh_is_open(ticket)
+            and _rh_field_value(custom_fields, ticket.ticket_id, "Acessos Novo Funcionário") is not None
+        ):
+            pending.append(ticket)
+    return pending
+
+
+def rh_distribution(tickets: Iterable[Ticket]) -> dict[str, int]:
+    counts = dict.fromkeys(RH_CATEGORIES, 0)
+    for ticket in _rh_distinct(tickets):
+        category = rh_category_classification(ticket.categoria_nome)
+        if category is not None:
+            counts[category] += 1
+    return counts
+
+
+def rh_onboarding_timing(tickets: Iterable[Ticket], reference: date) -> dict[str, int | float | None]:
+    """Média, mediana e máximo de tempos válidos; não calcula percentual SLA."""
+    considered = 0
+    insufficient = 0
+    values: list[int] = []
+    for ticket in _rh_distinct(tickets):
+        if rh_category_classification(ticket.categoria_nome) is None:
+            continue
+        considered += 1
+        opened = _rh_as_date(ticket.data_abertura)
+        if opened is None:
+            insufficient += 1
+            continue
+        if ticket.data_fechamento is None:
+            end = reference
+        else:
+            end = _rh_as_date(ticket.data_fechamento)
+        if end is None or opened > end or end > reference:
+            insufficient += 1
+            continue
+        values.append((end - opened).days)
+    return {
+        "chamados_com_tempo": len(values),
+        "dados_insuficientes": insufficient,
+        "tempo_medio_dias": sum(values) / len(values) if values else None,
+        "tempo_mediano_dias": float(pd.Series(values).median()) if values else None,
+        "tempo_maximo_dias": max(values) if values else None,
+    }
+
+
+def rh_summary(
+    tickets: Iterable[Ticket], reference: date, custom_fields: dict | None = None,
+    closed_tickets: Iterable[Ticket] | None = None,
+) -> dict[str, int | float | None]:
+    ticket_list = _rh_distinct(tickets)
+    distribution = rh_distribution(ticket_list)
+    timing_tickets = list(ticket_list)
+    if closed_tickets is not None:
+        timing_tickets.extend(_rh_distinct(closed_tickets))
+    timing = rh_onboarding_timing(timing_tickets, reference)
+    return {
+        "admissoes_abertas": distribution["Novo Funcionário"],
+        "desligamentos_pendentes": distribution["Desligamento de Funcionário"],
+        "equipamentos_pendentes": len(rh_pending_equipment(ticket_list, custom_fields)),
+        "acessos_pendentes": len(rh_pending_accesses(ticket_list, custom_fields)),
+        "tempo_medio_onboarding": timing["tempo_medio_dias"],
+        "tempo_mediano_onboarding": timing["tempo_mediano_dias"],
+        "tempo_maximo_onboarding": timing["tempo_maximo_dias"],
+        "dados_insuficientes": timing["dados_insuficientes"],
+    }
+
+
+def _rh_month_starts(start: date, end: date) -> list[date]:
+    current = date(start.year, start.month, 1)
+    final = date(end.year, end.month, 1)
+    months = []
+    while current <= final:
+        months.append(current)
+        if current.month == 12:
+            current = date(current.year + 1, 1, 1)
+        else:
+            current = date(current.year, current.month + 1, 1)
+    return months
+
+
+def rh_monthly_timeline(
+    tickets: Iterable[Ticket], closed_tickets: Iterable[Ticket] | date | None = None,
+    start: date | None = None, end: date | None = None,
+) -> pd.DataFrame:
+    """Série mensal por abertura e fechamento, preenchendo meses sem eventos com zero."""
+    if isinstance(closed_tickets, date) and isinstance(start, date) and end is None:
+        end = start
+        start = closed_tickets
+        closed_tickets = []
+    if start is None or end is None:
+        return pd.DataFrame(columns=[
+            "mes", "admissoes_abertas", "desligamentos_abertos",
+            "movimentacoes_abertas", "fechamentos",
+        ])
+    opened_counts = {month: dict.fromkeys(RH_CATEGORIES, 0) for month in _rh_month_starts(start, end)}
+    closed_counts = {month: 0 for month in opened_counts}
+    for ticket in _rh_distinct(tickets):
+        opened = _rh_as_date(ticket.data_abertura)
+        category = rh_category_classification(ticket.categoria_nome)
+        if opened is not None and category is not None:
+            month = date(opened.year, opened.month, 1)
+            if month in opened_counts:
+                opened_counts[month][category] += 1
+    for ticket in _rh_distinct(closed_tickets):
+        closed = _rh_as_date(ticket.data_fechamento)
+        if closed is not None:
+            month = date(closed.year, closed.month, 1)
+            if month in closed_counts:
+                closed_counts[month] += 1
+
+    rows = []
+    for month in _rh_month_starts(start, end):
+        rows.append({
+            "mes": month,
+            "admissoes_abertas": opened_counts[month]["Novo Funcionário"],
+            "desligamentos_abertos": opened_counts[month]["Desligamento de Funcionário"],
+            "movimentacoes_abertas": opened_counts[month]["Movimentação de Funcionário"],
+            "fechamentos": closed_counts[month],
+        })
+    return pd.DataFrame(rows, columns=[
+        "mes", "admissoes_abertas", "desligamentos_abertos",
+        "movimentacoes_abertas", "fechamentos",
+    ])
+
+
+def rh_ticket_details(
+    tickets: Iterable[Ticket], custom_fields: dict | None = None
+) -> pd.DataFrame:
+    """Detalhamento recolhido do conjunto RH informado."""
+    rows = []
+    for ticket in _rh_distinct(tickets):
+        category = rh_category_classification(ticket.categoria_nome)
+        if category is None:
+            continue
+        equipment = _rh_field_value(custom_fields, ticket.ticket_id, "Equipamento-Software")
+        accesses = _rh_field_value(custom_fields, ticket.ticket_id, "Acessos Novo Funcionário")
+        rows.append({
+            "protocolo": ticket.protocol or "",
+            "assunto": ticket.assunto or "",
+            "categoria": category,
+            "tecnico": ticket.tecnico_nome or "Sem técnico",
+            "departamento": ticket.departamento_nome or "Sem departamento",
+            "situacao": ticket.situacao_nome or "Sem situação",
+            "status": ticket.status_nome or "Sem status",
+            "abertura": ticket.data_abertura,
+            "fechamento": ticket.data_fechamento,
+            "Equipamento-Software": equipment or "Não registrado",
+            "Acessos Novo Funcionário": accesses or "Não registrado",
+        })
+    return pd.DataFrame(rows, columns=[
+        "protocolo", "assunto", "categoria", "tecnico", "departamento", "situacao", "status",
+        "abertura", "fechamento", "Equipamento-Software", "Acessos Novo Funcionário",
+    ])
