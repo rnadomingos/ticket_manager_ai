@@ -398,6 +398,105 @@ def sla_monthly_trend(evaluations: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(rows, columns=["mes", "tipo", "percentual"])
 
 
+def demand_cohort(tickets: Iterable[Ticket], start: date, end: date) -> list[Ticket]:
+    """Chamados cuja origem (data de abertura) pertence ao período informado."""
+    return [
+        ticket for ticket in tickets
+        if ticket.data_abertura is not None and start <= ticket.data_abertura.date() <= end
+    ]
+
+
+def demand_distribution(
+    tickets: Iterable[Ticket], attribute: str, empty_label: str
+) -> dict[str, int]:
+    distribution: dict[str, int] = {}
+    for ticket in tickets:
+        name = _aging_dimension(ticket, attribute, empty_label)
+        distribution[name] = distribution.get(name, 0) + 1
+    return dict(sorted(distribution.items(), key=lambda item: (-item[1], item[0].casefold())))
+
+
+def demand_pareto(tickets: Iterable[Ticket]) -> pd.DataFrame:
+    distribution = demand_distribution(tickets, "categoria_nome", "Sem categoria")
+    total = sum(distribution.values())
+    accumulated = 0
+    rows = []
+    for category, volume in distribution.items():
+        accumulated += volume
+        share = volume / total * 100 if total else None
+        rows.append({
+            "categoria": category,
+            "volume": volume,
+            "representatividade": share,
+            "acumulado": accumulated / total * 100 if total else None,
+        })
+    return pd.DataFrame(rows, columns=["categoria", "volume", "representatividade", "acumulado"])
+
+
+def _month_starts(start: date, end: date) -> list[date]:
+    months = []
+    year, month = start.year, start.month
+    while (year, month) <= (end.year, end.month):
+        months.append(date(year, month, 1))
+        year, month = (year + 1, 1) if month == 12 else (year, month + 1)
+    return months
+
+
+def demand_monthly_series(
+    tickets: Iterable[Ticket], start: date, end: date, top_limit: int = 10
+) -> pd.DataFrame:
+    ticket_list = list(tickets)
+    distribution = demand_distribution(ticket_list, "categoria_nome", "Sem categoria")
+    top_categories = list(distribution)[:top_limit]
+    other_categories = set(distribution) - set(top_categories)
+    categories = [*top_categories, *( ["Outras categorias"] if other_categories else [])]
+    counts = {(month, category): 0 for month in _month_starts(start, end) for category in categories}
+    for ticket in ticket_list:
+        if ticket.data_abertura is None:
+            continue
+        month = date(ticket.data_abertura.year, ticket.data_abertura.month, 1)
+        category = _aging_dimension(ticket, "categoria_nome", "Sem categoria")
+        target = "Outras categorias" if category in other_categories else category
+        if (month, target) in counts:
+            counts[(month, target)] += 1
+    return pd.DataFrame(
+        [{"mes": month, "categoria": category, "volume": volume} for (month, category), volume in counts.items()],
+        columns=["mes", "categoria", "volume"],
+    )
+
+
+def demand_monthly_growth(tickets: Iterable[Ticket], start: date, end: date) -> pd.DataFrame:
+    totals = {month: 0 for month in _month_starts(start, end)}
+    for ticket in tickets:
+        if ticket.data_abertura is not None:
+            month = date(ticket.data_abertura.year, ticket.data_abertura.month, 1)
+            if month in totals:
+                totals[month] += 1
+    previous = None
+    rows = []
+    for month, volume in totals.items():
+        growth = None if previous in (None, 0) else (volume - previous) / previous * 100
+        rows.append({"mes": month, "volume": volume, "crescimento": growth})
+        previous = volume
+    frame = pd.DataFrame(rows, columns=["mes", "volume", "crescimento"])
+    frame["crescimento"] = frame["crescimento"].astype(object).where(frame["crescimento"].notna(), None)
+    return frame
+
+
+def demand_summary(tickets: Iterable[Ticket], start: date, end: date) -> dict[str, int | float | str | None]:
+    ticket_list = list(tickets)
+    categories = demand_distribution(ticket_list, "categoria_nome", "Sem categoria")
+    growth = demand_monthly_growth(ticket_list, start, end)
+    last_growth = growth.iloc[-1]["crescimento"] if not growth.empty else None
+    return {
+        "total": len(ticket_list),
+        "categorias_distintas": len(categories),
+        "categoria_lider": next(iter(categories), None),
+        "volume_categoria_lider": next(iter(categories.values()), 0),
+        "crescimento_mensal": None if pd.isna(last_growth) else float(last_growth),
+    }
+
+
 def is_purchase_ticket(ticket: Ticket) -> bool:
     category = (ticket.categoria_nome or "").strip().casefold()
     subject = (ticket.assunto or "").strip().casefold()
