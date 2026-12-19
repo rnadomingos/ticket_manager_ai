@@ -1,6 +1,6 @@
 from datetime import date, datetime
 
-from database.models import Tecnico, Ticket, TicketDetail, TicketReply
+from database.models import Tecnico, Ticket, TicketDetail, TicketReply, TicketCustomFieldValue
 from database.repository import Repository
 from services.indicadores import (
     DashboardFilters,
@@ -617,3 +617,126 @@ def test_bottleneck_ranking_breaks_ties_by_mean_then_alphabetical():
     ranking = bottleneck_ranking(tickets, reference)
     assert ranking["status"].tolist() == ["Aguarda Cliente", "Stand-by", "Compras", "Dependência de Terceiros", "Em andamento"]
     assert ranking["chamados"].tolist() == [1, 1, 1, 0, 0]
+
+
+from services.indicadores import (
+    RH_CATEGORIES,
+    rh_category_classification,
+    rh_closed_cohort,
+    rh_cohort,
+    rh_distribution,
+    rh_monthly_timeline,
+    rh_onboarding_timing,
+    rh_pending_accesses,
+    rh_pending_equipment,
+    rh_summary,
+    rh_ticket_details,
+)
+
+
+def test_rh_exact_categories_aliases_and_cohort_rules():
+    tickets = [
+        ticket("admission", categoria_nome=" Novo Funcionário ", data_abertura=datetime(2026, 12, 2)),
+        ticket("movement", categoria_nome="MOVIMENTAÇÃO DE FUNCIONÁRIO", data_abertura=datetime(2026, 12, 3)),
+        ticket("exit", categoria_nome="Desligamento de Funcionário", data_abertura=datetime(2026, 12, 4)),
+        ticket("alias", categoria_nome="Novo Colaborador", data_abertura=datetime(2026, 12, 5)),
+        ticket("finished", categoria_nome="Novo Funcionário", situacao_nome=" Finalizado ", data_abertura=datetime(2026, 12, 6)),
+        ticket("cancelled", categoria_nome="Novo Funcionário", status_nome="Cancelado", data_abertura=datetime(2026, 12, 7)),
+        ticket("closed", categoria_nome="Novo Funcionário", data_abertura=datetime(2026, 12, 8), data_fechamento=datetime(2026, 12, 9)),
+        ticket("outside", categoria_nome="Novo Funcionário", data_abertura=datetime(2026, 11, 30)),
+    ]
+
+    assert RH_CATEGORIES == ("Novo Funcionário", "Movimentação de Funcionário", "Desligamento de Funcionário")
+    assert rh_category_classification(" novo funcionário ") == "Novo Funcionário"
+    assert rh_category_classification("Novo Colaborador") is None
+    assert rh_category_classification("Novo Colaborador (Elo Editora)") is None
+
+    cohort = rh_cohort(tickets, date(2026, 12, 1), date(2026, 12, 31))
+    assert [item.ticket_id for item in cohort] == ["admission", "movement", "exit"]
+    assert rh_distribution(cohort) == {
+        "Novo Funcionário": 1,
+        "Movimentação de Funcionário": 1,
+        "Desligamento de Funcionário": 1,
+    }
+
+
+def test_rh_closed_cohort_uses_closing_date_and_timeline_has_zero_months():
+    tickets = [
+        ticket("open", categoria_nome="Novo Funcionário", data_abertura=datetime(2026, 11, 1)),
+        ticket("closed-dec", categoria_nome="Novo Funcionário", data_abertura=datetime(2026, 11, 1), data_fechamento=datetime(2026, 12, 20)),
+        ticket("closed-move", categoria_nome="Movimentação de Funcionário", data_abertura=datetime(2026, 10, 1), data_fechamento=datetime(2026, 12, 21)),
+        ticket("closed-out", categoria_nome="Desligamento de Funcionário", data_abertura=datetime(2026, 10, 1), data_fechamento=datetime(2027, 1, 2)),
+    ]
+
+    closed = rh_closed_cohort(tickets, date(2026, 12, 1), date(2026, 12, 31))
+    assert {item.ticket_id for item in closed} == {"closed-dec", "closed-move"}
+
+    timeline = rh_monthly_timeline([tickets[0]], closed, date(2026, 10, 1), date(2026, 12, 31))
+    assert timeline["mes"].tolist() == [date(2026, 10, 1), date(2026, 11, 1), date(2026, 12, 1)]
+    assert timeline["fechamentos"].tolist() == [0, 0, 2]
+
+
+def test_rh_pending_fields_count_tickets_not_items_and_require_open_status():
+    tickets = [
+        ticket("admission", categoria_nome="Novo Funcionário", data_abertura=datetime(2026, 12, 1)),
+        ticket("movement", categoria_nome="Movimentação de Funcionário", data_abertura=datetime(2026, 12, 2)),
+        ticket("closed", categoria_nome="Novo Funcionário", data_abertura=datetime(2026, 12, 3), data_fechamento=datetime(2026, 12, 4)),
+        ticket("finished", categoria_nome="Novo Funcionário", situacao_nome="Finalizado", data_abertura=datetime(2026, 12, 5)),
+    ]
+    fields = {
+        "admission": {"Equipamento-Software": "Notebook, celular", "Acessos Novo Funcionário": "Email, ERP"},
+        "movement": {"Equipamento-Software": "Notebook"},
+        "closed": {"Equipamento-Software": "Notebook", "Acessos Novo Funcionário": "Email"},
+        "finished": {"Acessos Novo Funcionário": "Email"},
+    }
+
+    assert {item.ticket_id for item in rh_pending_equipment(tickets, fields)} == {"admission", "movement"}
+    assert {item.ticket_id for item in rh_pending_accesses(tickets, fields)} == {"admission"}
+
+
+def test_rh_timing_separates_valid_and_insufficient_and_never_uses_admission_field():
+    tickets = [
+        ticket("open", categoria_nome="Novo Funcionário", data_abertura=datetime(2026, 12, 21)),
+        ticket("closed", categoria_nome="Novo Funcionário", data_abertura=datetime(2026, 12, 10), data_fechamento=datetime(2026, 12, 20)),
+        ticket("missing", categoria_nome="Movimentação de Funcionário", data_abertura=None),
+        ticket("invalid", categoria_nome="Desligamento de Funcionário", data_abertura=datetime(2026, 12, 30), data_fechamento=datetime(2026, 12, 20)),
+    ]
+    timing = rh_onboarding_timing(tickets, date(2026, 12, 31))
+
+    assert timing["chamados_com_tempo"] == 2
+    assert timing["dados_insuficientes"] == 2
+    assert timing["tempo_medio_dias"] == 10
+    assert timing["tempo_mediano_dias"] == 10
+    assert timing["tempo_maximo_dias"] == 10
+
+
+def test_rh_summary_details_and_repository_custom_field_loading(tmp_path):
+    repository = Repository(tmp_path / "rh.db")
+    with repository.session() as session:
+        session.add_all([
+            Ticket(ticket_id="one", protocol="P-1", categoria_nome="Novo Funcionário", data_abertura=datetime(2026, 12, 1)),
+            Ticket(ticket_id="two", protocol="P-2", categoria_nome="Desligamento de Funcionário", data_abertura=datetime(2026, 12, 2)),
+        ])
+        session.add_all([
+            TicketCustomFieldValue(ticket_id="one", field_id="eq", contexto="open", label="Equipamento-Software", value="Notebook, celular"),
+            TicketCustomFieldValue(ticket_id="one", field_id="access", contexto="open", label="Acessos Novo Funcionário", value="Email, ERP"),
+        ])
+        session.commit()
+
+    from sqlalchemy import select
+    with repository.session() as session:
+        rows = list(session.scalars(select(TicketCustomFieldValue)))
+    fields = {}
+    for row in rows:
+        fields.setdefault(row.ticket_id, {})[row.label] = row.value
+
+    tickets = rh_cohort(load_tickets(repository, DashboardFilters(date(2026, 12, 1), date(2026, 12, 31))), date(2026, 12, 1), date(2026, 12, 31))
+    summary = rh_summary(tickets, date(2026, 12, 31), fields)
+    assert summary["admissoes_abertas"] == 1
+    assert summary["desligamentos_pendentes"] == 1
+    assert summary["equipamentos_pendentes"] == 1
+    assert summary["acessos_pendentes"] == 1
+
+    details = rh_ticket_details(tickets, fields)
+    assert details.loc[details["protocolo"] == "P-1", "Equipamento-Software"].iloc[0] == "Notebook, celular"
+
