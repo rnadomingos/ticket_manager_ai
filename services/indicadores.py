@@ -982,3 +982,214 @@ def ranking(frame: pd.DataFrame, column: str, ascending: bool = False) -> pd.Dat
     if frame.empty or column not in frame.columns:
         return frame
     return frame.dropna(subset=[column]).sort_values(column, ascending=ascending).head(10)
+
+BOTTLENECK_CLASSES = (
+    "Em andamento",
+    "Stand-by",
+    "Dependência de Terceiros",
+    "Aguarda Cliente",
+    "Compras",
+)
+
+
+def bottleneck_classification(status: str | None) -> str | None:
+    """Classifica apenas os status críticos aprovados, sem inferir pelo assunto."""
+    normalized = (status or "").strip().casefold()
+    exact_matches = {
+        "em andamento": "Em andamento",
+        "stand-by": "Stand-by",
+        "dependência de terceiros": "Dependência de Terceiros",
+        "aguarda cliente": "Aguarda Cliente",
+    }
+    if normalized in exact_matches:
+        return exact_matches[normalized]
+    if normalized.startswith("compras - "):
+        return "Compras"
+    return None
+
+
+def _bottleneck_as_date(value: datetime | date | None) -> date | None:
+    if isinstance(value, datetime):
+        return value.date()
+    return value if isinstance(value, date) else None
+
+
+def _bottleneck_is_open(ticket: Ticket) -> bool:
+    situation = (ticket.situacao_nome or "").strip().casefold()
+    return ticket.data_fechamento is None and situation not in {"finalizado", "cancelado"}
+
+
+def _bottleneck_distinct(tickets: Iterable[Ticket]) -> list[Ticket]:
+    unique: dict[str, Ticket] = {}
+    for ticket in tickets:
+        unique.setdefault(ticket.ticket_id, ticket)
+    return list(unique.values())
+
+
+def bottleneck_cohort(
+    tickets: Iterable[Ticket], start: date, end: date, reference: date,
+    selected_classes: Iterable[str] | None = None,
+) -> list[Ticket]:
+    """Filtra chamados abertos, elegíveis no período de abertura e classes selecionadas."""
+    selected = {name.casefold() for name in selected_classes or ()}
+    cohort = []
+    for ticket in _bottleneck_distinct(tickets):
+        opened = _bottleneck_as_date(ticket.data_abertura)
+        if (
+            not _bottleneck_is_open(ticket)
+            or opened is None
+            or opened > reference
+            or not start <= opened <= end
+        ):
+            continue
+        if selected and (bottleneck_classification(ticket.status_nome) or "").casefold() not in selected:
+            continue
+        cohort.append(ticket)
+    return cohort
+
+
+def bottleneck_distribution(tickets: Iterable[Ticket]) -> dict[str, int]:
+    """Volume por classe crítica, mantendo as cinco classes mesmo sem volume."""
+    counts = dict.fromkeys(BOTTLENECK_CLASSES, 0)
+    for ticket in _bottleneck_distinct(tickets):
+        status_class = bottleneck_classification(ticket.status_nome)
+        if status_class is not None:
+            counts[status_class] += 1
+    return counts
+
+
+def _bottleneck_update_evidence(ticket: Ticket) -> datetime | date | None:
+    if ticket.ultima_atualizacao is not None:
+        return ticket.ultima_atualizacao
+    return ticket.status_aplicado_em
+
+
+def _bottleneck_valid_evidence(ticket: Ticket, reference: date) -> date | None:
+    evidence = _bottleneck_as_date(_bottleneck_update_evidence(ticket))
+    return evidence if evidence is not None and evidence <= reference else None
+
+
+def stale_without_update(tickets: Iterable[Ticket], reference: date) -> list[Ticket]:
+    """Retorna chamados abertos sem evidência válida de atualização até a referência."""
+    return [
+        ticket for ticket in _bottleneck_distinct(tickets)
+        if _bottleneck_is_open(ticket) and _bottleneck_valid_evidence(ticket, reference) is None
+    ]
+
+
+def stale_over_15_days(tickets: Iterable[Ticket], reference: date) -> list[Ticket]:
+    """Retorna chamados abertos cuja evidência válida tem ao menos 15 dias corridos."""
+    threshold = reference - timedelta(days=15)
+    return [
+        ticket for ticket in _bottleneck_distinct(tickets)
+        if _bottleneck_is_open(ticket)
+        and (evidence := _bottleneck_valid_evidence(ticket, reference)) is not None
+        and evidence <= threshold
+    ]
+
+
+def bottleneck_status_timing(tickets: Iterable[Ticket], reference: date) -> pd.DataFrame:
+    """Calcula média, mediana e máximo de permanência nas classes críticas."""
+    grouped: dict[str, list[int]] = {name: [] for name in BOTTLENECK_CLASSES}
+    totals = dict.fromkeys(BOTTLENECK_CLASSES, 0)
+    missing = dict.fromkeys(BOTTLENECK_CLASSES, 0)
+    for ticket in _bottleneck_distinct(tickets):
+        status_class = bottleneck_classification(ticket.status_nome)
+        if status_class is None:
+            continue
+        totals[status_class] += 1
+        applied = _bottleneck_as_date(ticket.status_aplicado_em)
+        if applied is None or applied > reference:
+            missing[status_class] += 1
+            continue
+        grouped[status_class].append((reference - applied).days)
+
+    rows = []
+    for status_class in BOTTLENECK_CLASSES:
+        values = grouped[status_class]
+        rows.append({
+            "status": status_class,
+            "chamados": totals[status_class],
+            "com_tempo": len(values),
+            "datas_ausentes": missing[status_class],
+            "tempo_medio_dias": sum(values) / len(values) if values else None,
+            "tempo_mediano_dias": float(pd.Series(values).median()) if values else None,
+            "tempo_maximo_dias": max(values) if values else None,
+        })
+    return pd.DataFrame(rows, columns=[
+        "status", "chamados", "com_tempo", "datas_ausentes", "tempo_medio_dias",
+        "tempo_mediano_dias", "tempo_maximo_dias",
+    ])
+
+
+def bottleneck_summary(tickets: Iterable[Ticket], reference: date) -> dict[str, int | float | None]:
+    """Resume índice, tempo médio e contagens de atualização da coorte informada."""
+    ticket_list = _bottleneck_distinct(tickets)
+    critical_count = sum(bottleneck_classification(ticket.status_nome) is not None for ticket in ticket_list)
+    timing = bottleneck_status_timing(ticket_list, reference)
+    total_timed = int(timing["com_tempo"].sum())
+    weighted_mean = (
+        sum(float(row.tempo_medio_dias) * int(row.com_tempo) for row in timing.itertuples() if pd.notna(row.tempo_medio_dias)) / total_timed
+        if total_timed else None
+    )
+    return {
+        "tickets_elegiveis": len(ticket_list),
+        "tickets_criticos": critical_count,
+        "indice_gargalo": critical_count / len(ticket_list) * 100 if ticket_list else None,
+        "tempo_medio_status": weighted_mean,
+        "sem_atualizacao": len(stale_without_update(ticket_list, reference)),
+        "parados_mais_15_dias": len(stale_over_15_days(ticket_list, reference)),
+    }
+
+
+def bottleneck_ranking(tickets: Iterable[Ticket], reference: date) -> pd.DataFrame:
+    """Ordena classes por volume, tempo médio e nome, sem inventar valores ausentes."""
+    ticket_list = _bottleneck_distinct(tickets)
+    counts = bottleneck_distribution(ticket_list)
+    timing = bottleneck_status_timing(ticket_list, reference).set_index("status")
+    stale_by_class = dict.fromkeys(BOTTLENECK_CLASSES, 0)
+    for ticket in stale_over_15_days(ticket_list, reference):
+        status_class = bottleneck_classification(ticket.status_nome)
+        if status_class is not None:
+            stale_by_class[status_class] += 1
+    total = len(ticket_list)
+    rows = [{
+        "status": status_class,
+        "chamados": counts[status_class],
+        "indice_coorte": counts[status_class] / total * 100 if total else None,
+        "tempo_medio_dias": timing.loc[status_class, "tempo_medio_dias"],
+        "parados_mais_15_dias": stale_by_class[status_class],
+    } for status_class in BOTTLENECK_CLASSES]
+    return pd.DataFrame(rows).sort_values(
+        ["chamados", "tempo_medio_dias", "status"],
+        ascending=[False, False, True], na_position="last", ignore_index=True,
+    )
+
+
+def bottleneck_ticket_details(tickets: Iterable[Ticket], reference: date) -> pd.DataFrame:
+    """Prepara detalhe de chamados, inclusive status não reconhecidos."""
+    ticket_list = _bottleneck_distinct(tickets)
+    without_update = {ticket.ticket_id for ticket in stale_without_update(ticket_list, reference)}
+    over_15 = {ticket.ticket_id for ticket in stale_over_15_days(ticket_list, reference)}
+    rows = []
+    for ticket in ticket_list:
+        applied = _bottleneck_as_date(ticket.status_aplicado_em)
+        valid_applied = applied if applied is not None and applied <= reference else None
+        rows.append({
+            "protocolo": ticket.protocol or "",
+            "assunto": ticket.assunto or "",
+            "tecnico": _aging_dimension(ticket, "tecnico_nome", "Sem técnico"),
+            "categoria": _aging_dimension(ticket, "categoria_nome", "Sem categoria"),
+            "situacao": _aging_dimension(ticket, "situacao_nome", "Sem situação"),
+            "status": _aging_dimension(ticket, "status_nome", "Sem status"),
+            "classe_critica": bottleneck_classification(ticket.status_nome) or "Outros status",
+            "abertura": ticket.data_abertura,
+            "ultima_atualizacao": _bottleneck_update_evidence(ticket),
+            "tempo_em_status_dias": (reference - valid_applied).days if valid_applied is not None else None,
+            "sem_atualizacao": ticket.ticket_id in without_update,
+            "parado_mais_15_dias": ticket.ticket_id in over_15,
+        })
+    return pd.DataFrame(rows, columns=[
+        "protocolo", "assunto", "tecnico", "categoria", "situacao", "status", "classe_critica",
+        "abertura", "ultima_atualizacao", "tempo_em_status_dias", "sem_atualizacao", "parado_mais_15_dias",
+    ])
