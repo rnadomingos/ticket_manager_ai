@@ -18,6 +18,11 @@ from services.indicadores import (
     translate_priority,
     agent_interactions_by_day,
     aging_distribution,
+    aging_dashboard_distribution,
+    aging_dashboard_summary,
+    aging_stacked_by_technician,
+    aging_category_technician_heatmap,
+    aging_ranking,
     aging_summary,
     ticket_age_days,
     without_recent_update,
@@ -35,6 +40,10 @@ from services.indicadores import (
     load_tickets,
     department_protocol_distribution,
     executive_entity_counts,
+    sla_evaluations,
+    sla_summary,
+    sla_by_dimension,
+    sla_monthly_trend,
 )
 
 
@@ -270,6 +279,97 @@ def test_ticket_aging_and_buckets():
     assert summary["idade_media"] == 21
     assert summary["idade_mediana"] == 12
     assert summary["idade_maxima"] == 60
+
+
+def test_aging_dashboard_uses_approved_buckets_and_alert_precedence():
+    reference = date(2026, 12, 31)
+    ages = (0, 7, 8, 30, 31, 60, 61, 90, 91, 180, 181)
+    tickets = [
+        ticket(str(age), data_abertura=datetime(2026, 12, 31) - __import__("datetime").timedelta(days=age))
+        for age in ages
+    ]
+    tickets.append(ticket("closed", data_abertura=datetime(2026, 1, 1), data_fechamento=datetime(2026, 12, 1)))
+    tickets.append(ticket("missing"))
+
+    assert aging_dashboard_distribution(tickets, reference) == {
+        "0 a 7 dias": 2,
+        "8 a 30 dias": 2,
+        "31 a 60 dias": 2,
+        "61 a 90 dias": 2,
+        "91 a 180 dias": 2,
+        "Acima de 180 dias": 1,
+    }
+    summary = aging_dashboard_summary(tickets, reference)
+    assert summary["alerta_amarelo"] == 2
+    assert summary["alerta_vermelho"] == 1
+
+
+def test_aging_dashboard_groupings_heatmap_and_ranking():
+    reference = date(2026, 12, 31)
+    tickets = [
+        ticket("old", tecnico_nome="Ana", categoria_nome="ERP", data_abertura=datetime(2026, 6, 1)),
+        ticket("attention", tecnico_nome="Ana", categoria_nome="ERP", data_abertura=datetime(2026, 9, 1)),
+        ticket("unassigned", tecnico_nome=None, categoria_nome=None, data_abertura=datetime(2026, 12, 20)),
+        ticket("closed", tecnico_nome="Bruno", categoria_nome="Redes", data_abertura=datetime(2026, 1, 1), data_fechamento=datetime(2026, 12, 1)),
+    ]
+
+    stacked = aging_stacked_by_technician(tickets, reference)
+    assert stacked["tecnico"].tolist() == ["Ana", "Sem técnico"]
+    assert stacked.loc[0, "Acima de 180 dias"] == 1
+    assert stacked.loc[0, "91 a 180 dias"] == 1
+
+    heatmap = aging_category_technician_heatmap(tickets, reference)
+    critical = aging_category_technician_heatmap(tickets, reference, minimum_age=180)
+    assert heatmap.loc["ERP", "Ana"] == 2
+    assert critical.loc["ERP", "Ana"] == 1
+    assert [item[0].ticket_id for item in aging_ranking(tickets, reference)] == ["old", "attention", "unassigned"]
+
+
+def test_sla_evaluations_use_approved_targets_and_keep_open_tickets_in_progress():
+    tickets = [
+        ticket("ok", tecnico_nome="Ana", categoria_nome="ERP", data_abertura=datetime(2026, 12, 1, 8), data_fechamento=datetime(2026, 12, 3, 8)),
+        ticket("violated", tecnico_nome="Bruno", categoria_nome="Redes", data_abertura=datetime(2026, 12, 1, 8), data_fechamento=datetime(2026, 12, 5, 9)),
+        ticket("open", tecnico_nome=None, categoria_nome=None, data_abertura=datetime(2026, 12, 1, 8)),
+        ticket("missing", data_abertura=None, data_fechamento=datetime(2026, 12, 2, 8)),
+    ]
+    replies = {
+        "ok": datetime(2026, 12, 1, 12),
+        "violated": datetime(2026, 12, 1, 13),
+    }
+    evaluations = sla_evaluations(tickets, replies, date(2026, 12, 1), date(2026, 12, 31))
+
+    assert evaluations.loc[evaluations["ticket_id"] == "ok", "resultado_atendimento"].iloc[0] == "OK"
+    assert evaluations.loc[evaluations["ticket_id"] == "ok", "resultado_resolucao"].iloc[0] == "OK"
+    assert evaluations.loc[evaluations["ticket_id"] == "violated", "resultado_atendimento"].iloc[0] == "NOK"
+    assert evaluations.loc[evaluations["ticket_id"] == "violated", "resultado_resolucao"].iloc[0] == "NOK"
+    assert evaluations.loc[evaluations["ticket_id"] == "open", "resultado_atendimento"].iloc[0] == "Em curso"
+    assert evaluations.loc[evaluations["ticket_id"] == "open", "resultado_resolucao"].iloc[0] == "Em curso"
+
+    summary = sla_summary(evaluations, "resultado_resolucao")
+    assert summary["avaliados"] == 2
+    assert summary["percentual"] == 50
+    assert summary["em_curso"] == 1
+    assert summary["dados_insuficientes"] == 1
+
+
+def test_sla_grouping_and_trend_use_event_dates():
+    tickets = [
+        ticket("one", tecnico_nome="Ana", categoria_nome="ERP", data_abertura=datetime(2026, 11, 30, 22), data_fechamento=datetime(2026, 12, 2, 8)),
+        ticket("two", tecnico_nome="Ana", categoria_nome="ERP", data_abertura=datetime(2026, 12, 1, 8), data_fechamento=datetime(2026, 12, 5, 9)),
+    ]
+    evaluations = sla_evaluations(
+        tickets,
+        {"one": datetime(2026, 12, 1, 1), "two": datetime(2026, 12, 1, 12)},
+        date(2026, 12, 1),
+        date(2026, 12, 31),
+    )
+    grouped = sla_by_dimension(evaluations, "tecnico")
+    trend = sla_monthly_trend(evaluations)
+
+    assert grouped.loc[0, "atendimento_avaliados"] == 2
+    assert grouped.loc[0, "resolucao_avaliados"] == 2
+    assert set(trend["tipo"]) == {"sla_atendimento", "sla_resolucao"}
+    assert set(trend["mes"]) == {date(2026, 12, 1)}
 
 
 def test_without_recent_update_uses_last_update_or_status_fallback():
