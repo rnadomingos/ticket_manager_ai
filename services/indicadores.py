@@ -13,6 +13,7 @@ from config.compras import (
     PURCHASE_STATUS_KEYWORDS,
     PURCHASE_STATUS_PHASES,
 )
+from config.sla import SLA_ATTENDANCE_HOURS, SLA_RESOLUTION_HOURS
 
 
 @dataclass(frozen=True)
@@ -171,6 +172,17 @@ AGING_BUCKETS = (
     (61, None, "Mais de 60 dias"),
 )
 
+# Buckets exclusivos do Dashboard Aging (Sprint 4). Os buckets acima continuam
+# atendendo os componentes entregues na Sprint 2.
+AGING_DASHBOARD_BUCKETS = (
+    (0, 7, "0 a 7 dias"),
+    (8, 30, "8 a 30 dias"),
+    (31, 60, "31 a 60 dias"),
+    (61, 90, "61 a 90 dias"),
+    (91, 180, "91 a 180 dias"),
+    (181, None, "Acima de 180 dias"),
+)
+
 
 def ticket_age_days(ticket: Ticket, reference: date) -> int | None:
     if ticket.data_fechamento is not None or ticket.data_abertura is None:
@@ -189,6 +201,201 @@ def aging_distribution(tickets: Iterable[Ticket], reference: date) -> dict[str, 
                 distribution[label] += 1
                 break
     return distribution
+
+
+def aging_dashboard_distribution(tickets: Iterable[Ticket], reference: date) -> dict[str, int]:
+    """Distribui o backlog aberto nas faixas aprovadas para a Sprint 4."""
+    distribution = {label: 0 for _, _, label in AGING_DASHBOARD_BUCKETS}
+    for ticket in tickets:
+        age = ticket_age_days(ticket, reference)
+        if age is None:
+            continue
+        for minimum, maximum, label in AGING_DASHBOARD_BUCKETS:
+            if age >= minimum and (maximum is None or age <= maximum):
+                distribution[label] += 1
+                break
+    return distribution
+
+
+def aging_dashboard_summary(tickets: Iterable[Ticket], reference: date) -> dict[str, int | float | None]:
+    ages = [age for ticket in tickets if (age := ticket_age_days(ticket, reference)) is not None]
+    return {
+        "aging_medio": sum(ages) / len(ages) if ages else None,
+        "aging_maximo": max(ages) if ages else None,
+        "alerta_amarelo": sum(90 < age <= 180 for age in ages),
+        "alerta_vermelho": sum(age > 180 for age in ages),
+    }
+
+
+def _aging_dimension(ticket: Ticket, attribute: str, empty_label: str) -> str:
+    value = getattr(ticket, attribute)
+    return value.strip() if value and value.strip() else empty_label
+
+
+def aging_stacked_by_technician(tickets: Iterable[Ticket], reference: date) -> pd.DataFrame:
+    """Quantidade por faixa para cada técnico, ordenada por backlog crítico."""
+    rows: dict[str, dict[str, int | float]] = {}
+    labels = [label for _, _, label in AGING_DASHBOARD_BUCKETS]
+    for ticket in tickets:
+        age = ticket_age_days(ticket, reference)
+        if age is None:
+            continue
+        technician = _aging_dimension(ticket, "tecnico_nome", "Sem técnico")
+        row = rows.setdefault(technician, {"tecnico": technician, "aging_medio": 0.0, "_idade_total": 0, "_total": 0})
+        row["_idade_total"] += age
+        row["_total"] += 1
+        for minimum, maximum, label in AGING_DASHBOARD_BUCKETS:
+            if age >= minimum and (maximum is None or age <= maximum):
+                row[label] = int(row.get(label, 0)) + 1
+                break
+
+    result = []
+    for row in rows.values():
+        row["aging_medio"] = row["_idade_total"] / row["_total"]
+        for label in labels:
+            row.setdefault(label, 0)
+        result.append({key: value for key, value in row.items() if not key.startswith("_")})
+    columns = ["tecnico", "aging_medio", *labels]
+    return pd.DataFrame(result, columns=columns).sort_values(
+        ["Acima de 180 dias", "91 a 180 dias", "aging_medio", "tecnico"],
+        ascending=[False, False, False, True],
+        key=lambda column: column.str.casefold() if column.name == "tecnico" else column,
+        ignore_index=True,
+    )
+
+
+def aging_category_technician_heatmap(
+    tickets: Iterable[Ticket], reference: date, minimum_age: int = 90
+) -> pd.DataFrame:
+    """Matriz categoria x técnico para chamados estritamente acima da idade mínima."""
+    values: dict[tuple[str, str], int] = {}
+    for ticket in tickets:
+        age = ticket_age_days(ticket, reference)
+        if age is None or age <= minimum_age:
+            continue
+        category = _aging_dimension(ticket, "categoria_nome", "Sem categoria")
+        technician = _aging_dimension(ticket, "tecnico_nome", "Sem técnico")
+        values[(category, technician)] = values.get((category, technician), 0) + 1
+
+    categories = sorted({category for category, _ in values}, key=str.casefold)
+    technicians = sorted({technician for _, technician in values}, key=str.casefold)
+    return pd.DataFrame(
+        [[values.get((category, technician), 0) for technician in technicians] for category in categories],
+        index=categories,
+        columns=technicians,
+    )
+
+
+def aging_ranking(tickets: Iterable[Ticket], reference: date) -> list[tuple[Ticket, int]]:
+    ranked = [
+        (ticket, age)
+        for ticket in tickets
+        if (age := ticket_age_days(ticket, reference)) is not None
+    ]
+    return sorted(ranked, key=lambda item: (-item[1], item[0].ticket_id))
+
+
+def sla_evaluations(
+    tickets: Iterable[Ticket],
+    first_replies: dict[str, datetime | None],
+    start: date,
+    end: date,
+) -> pd.DataFrame:
+    """Avalia SLA em horas corridas; chamados abertos pendentes ficam Em curso."""
+    rows = []
+    for ticket in tickets:
+        opened = ticket.data_abertura
+        reply = first_replies.get(ticket.ticket_id)
+        closed = ticket.data_fechamento
+        attendance_result = None
+        resolution_result = None
+        attendance_hours = None
+        resolution_hours = None
+
+        if opened is None:
+            attendance_result = resolution_result = "Dados insuficientes"
+        else:
+            if reply is None:
+                attendance_result = "Em curso" if closed is None else "Dados insuficientes"
+            elif reply < opened:
+                attendance_result = "Dados insuficientes"
+            else:
+                attendance_hours = (reply - opened).total_seconds() / 3600
+                if start <= reply.date() <= end:
+                    attendance_result = "OK" if attendance_hours <= SLA_ATTENDANCE_HOURS else "NOK"
+
+            if closed is None:
+                resolution_result = "Em curso"
+            elif closed < opened:
+                resolution_result = "Dados insuficientes"
+            else:
+                resolution_hours = (closed - opened).total_seconds() / 3600
+                if start <= closed.date() <= end:
+                    resolution_result = "OK" if resolution_hours <= SLA_RESOLUTION_HOURS else "NOK"
+
+        rows.append({
+            "ticket_id": ticket.ticket_id,
+            "protocolo": ticket.protocol or "",
+            "tecnico": _aging_dimension(ticket, "tecnico_nome", "Sem técnico"),
+            "categoria": _aging_dimension(ticket, "categoria_nome", "Sem categoria"),
+            "abertura": opened,
+            "primeira_resposta": reply,
+            "fechamento": closed,
+            "horas_atendimento": attendance_hours,
+            "horas_resolucao": resolution_hours,
+            "resultado_atendimento": attendance_result,
+            "resultado_resolucao": resolution_result,
+        })
+    return pd.DataFrame(rows)
+
+
+def sla_summary(evaluations: pd.DataFrame, result_column: str) -> dict[str, int | float | None]:
+    results = evaluations[result_column] if result_column in evaluations else pd.Series(dtype="object")
+    ok = int((results == "OK").sum())
+    nok = int((results == "NOK").sum())
+    evaluated = ok + nok
+    return {
+        "ok": ok,
+        "nok": nok,
+        "avaliados": evaluated,
+        "percentual": ok / evaluated * 100 if evaluated else None,
+        "em_curso": int((results == "Em curso").sum()),
+        "dados_insuficientes": int((results == "Dados insuficientes").sum()),
+    }
+
+
+def sla_by_dimension(evaluations: pd.DataFrame, dimension: str) -> pd.DataFrame:
+    rows = []
+    for name, group in evaluations.groupby(dimension, dropna=False):
+        attendance = sla_summary(group, "resultado_atendimento")
+        resolution = sla_summary(group, "resultado_resolucao")
+        rows.append({
+            dimension: name,
+            "sla_atendimento": attendance["percentual"],
+            "atendimento_avaliados": attendance["avaliados"],
+            "sla_resolucao": resolution["percentual"],
+            "resolucao_avaliados": resolution["avaliados"],
+            "violacoes": attendance["nok"] + resolution["nok"],
+            "em_curso": attendance["em_curso"] + resolution["em_curso"],
+            "dados_insuficientes": attendance["dados_insuficientes"] + resolution["dados_insuficientes"],
+        })
+    return pd.DataFrame(rows)
+
+
+def sla_monthly_trend(evaluations: pd.DataFrame) -> pd.DataFrame:
+    rows = []
+    for event_column, result_column, output_column in (
+        ("primeira_resposta", "resultado_atendimento", "sla_atendimento"),
+        ("fechamento", "resultado_resolucao", "sla_resolucao"),
+    ):
+        events = evaluations[evaluations[result_column].isin(["OK", "NOK"])].dropna(subset=[event_column]).copy()
+        if events.empty:
+            continue
+        events["mes"] = events[event_column].map(lambda value: date(value.year, value.month, 1))
+        for month, group in events.groupby("mes"):
+            summary = sla_summary(group, result_column)
+            rows.append({"mes": month, "tipo": output_column, "percentual": summary["percentual"]})
+    return pd.DataFrame(rows, columns=["mes", "tipo", "percentual"])
 
 
 def is_purchase_ticket(ticket: Ticket) -> bool:
