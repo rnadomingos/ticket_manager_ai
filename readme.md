@@ -103,34 +103,28 @@ Fase Evolutiva:
 # Estrutura de Diretórios
 
 ```text
-ticket-manager/
-│
-├── app.py
-│
+ticket_manager_ai/
+├── app.py                  # navegação agrupada e home
+├── main.py                 # sincronização com o TomTicket (CLI)
+├── components/             # filtros globais, selo de escopo, formatação
 ├── pages/
-│   ├── 1_Dashboard.py
-│   ├── 2_Performance.py
-│   ├── 3_Operacao.py
-│   ├── 4_Alertas.py
-│   └── 5_Assistente_IA.py
-│
-├── services/
-│   ├── tomticket.py
-│   ├── indicadores.py
-│   ├── alertas.py
-│   └── insights.py
-│
-├── database/
-│   ├── models.py
-│   └── repository.py
-│
-├── jobs/
-│   └── sync_tomticket.py
-│
-├── config/
-│   └── settings.py
-│
-└── requirements.txt
+│   ├── 1_Executivo.py
+│   ├── 2_Desempenho.py
+│   ├── 3_Compras.py
+│   ├── 4_Backlog_Idade.py
+│   ├── 5_SLA.py
+│   ├── 6_Demandas.py
+│   ├── 7_Gargalos.py
+│   ├── 8_RH.py
+│   └── 9_Gestao_Tecnicos.py
+├── services/               # cliente TomTicket, normalização, indicadores
+├── database/               # modelos e repositório SQLAlchemy
+├── jobs/                   # sincronização
+├── config/                 # settings, SLA e compras
+├── docs/spdd/              # blueprints numerados (fonte da verdade do escopo)
+├── tests/
+├── pyproject.toml
+└── uv.lock
 ```
 
 ---
@@ -416,6 +410,11 @@ Dashboard
 
 # Roadmap
 
+> O escopo de cada sprint é definido nos blueprints numerados em `docs/spdd/`
+> (metodologia SPDD: nenhum escopo é implementado antes da aprovação explícita
+> do seu blueprint). Este roadmap é apenas o índice das sprints; em caso de
+> divergência, vale o blueprint.
+
 ## Sprint 1
 
 ### Integração
@@ -637,9 +636,40 @@ Controlar o principal gargalo operacional.
 - Tempo por etapa
 
 ---
-# Sprint 10 - Home Estratégica
+# Sprint 10 – Escopo, menus e filtros globais (Blueprint 16)
 
-## Health Score
+Reorganização da experiência, parte 1: selos de escopo (Coorte do período,
+Backlog atual, Histórico) com N em cada componente, menu agrupado por pergunta
+de gestão, barra de filtros globais persistente entre páginas (período,
+técnico com opção explícita "Sem técnico", categoria, departamento,
+prioridade, situação, etapa do fluxo e busca por protocolo) e cache da carga
+do recorte.
+
+---
+
+# Sprint 11 – Executivo, Desempenho e Demandas (Blueprint 17)
+
+Reorganização da experiência, parte 2: gráficos legíveis e sem duplicação nas
+páginas de visão geral, equipe e demanda, com KPIs exibindo delta, denominador
+e N.
+
+---
+
+# Sprint 12 – Backlog & Idade, Gargalos e SLA (Blueprint 18)
+
+Reorganização da experiência, parte 3: mediana/p90 de idade, ponte de
+denominadores em Gargalos e cards de meta de SLA com denominadores explícitos,
+mantendo metas e fórmulas já aprovadas.
+
+---
+
+# Sprint 13 – Compras, RH e Painel do dia (Blueprint 19)
+
+Reorganização da experiência, parte 4: correções de definição em Compras e RH
+e a home estratégica como Painel do dia, com fila de ação somente leitura
+ordenada por risco.
+
+## Health Score (proposta a validar no Blueprint 17)
 
 Health Score =
 (SLA x 30%) +
@@ -647,11 +677,15 @@ Health Score =
 (Satisfação x 20%) +
 ((100 - % Backlog >90 dias) x 25%)
 
-## Classificação
+## Classificação proposta
 - 90-100 Excelente
 - 75-89 Boa
 - 60-74 Atenção
 - <60 Crítica
+
+> A fórmula acima é candidata e ainda não substitui a classificação vigente;
+> a decisão será registrada no blueprint correspondente antes de qualquer
+> implementação.
 
 ---
 # Matriz Corporativa de KPIs
@@ -667,7 +701,7 @@ Health Score =
 
 ---
 
-### Sprint 11 - IA Conversacional
+### Evolução futura – IA Conversacional (após a Sprint 13, com blueprint próprio)
 
 - Perguntas em linguagem natural
 - Recomendações automáticas
