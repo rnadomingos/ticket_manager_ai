@@ -223,7 +223,9 @@ def test_multiple_filters_use_or_within_and_across_dimensions(tmp_path):
     assert {ticket.ticket_id for ticket in load_tickets(repository, filters)} == {"1", "2"}
 
 
-def test_executive_technician_filter_keeps_tickets_without_technician(tmp_path):
+def test_technician_filter_only_includes_unassigned_with_explicit_option(tmp_path):
+    # Blueprint 16 (seção 7.4): sem técnico só entra com a opção explícita
+    # "Sem técnico" ou com seleção vazia; antes entrava sempre.
     repository = Repository(tmp_path / "unassigned.db")
     with repository.session() as session:
         session.add_all([
@@ -235,6 +237,12 @@ def test_executive_technician_filter_keeps_tickets_without_technician(tmp_path):
         session.commit()
 
     tickets = load_tickets(repository, DashboardFilters(date(2026, 12, 1), date(2026, 12, 31), tecnicos=["Ana"]))
+    assert {ticket.ticket_id for ticket in tickets} == {"1"}
+
+    tickets = load_tickets(
+        repository,
+        DashboardFilters(date(2026, 12, 1), date(2026, 12, 31), tecnicos=["Ana", "Sem técnico"]),
+    )
     assert {ticket.ticket_id for ticket in tickets} == {"1", "2", "3"}
 
 
