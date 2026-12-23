@@ -36,6 +36,10 @@ from services.indicadores import (
     category_status_heatmap,
     purchase_phase,
     purchase_distribution,
+    purchase_cohort,
+    purchase_summary,
+    purchase_aging_distribution,
+    purchase_phase_timing,
     load_filter_options,
     load_tickets,
     department_protocol_distribution,
@@ -249,17 +253,56 @@ def test_purchase_classification_and_phases():
     missing = ticket("5", assunto="ERP indisponível", status_nome=None)
 
     assert is_purchase_ticket(by_category)
-    assert is_purchase_ticket(by_subject)
+    assert not is_purchase_ticket(by_subject)
     assert is_purchase_ticket(by_status)
     assert not is_purchase_ticket(unknown)
     assert not is_purchase_ticket(missing)
     assert purchase_phase(by_status) == "Compra Efetivada"
-    assert purchase_phase(unknown) == "Outros status"
-    assert purchase_phase(missing) == "Status não informado"
+    assert purchase_phase(unknown) == "Sem fase definida"
+    assert purchase_phase(missing) == "Sem fase definida"
     assert purchase_distribution([by_category, by_subject, by_status, unknown, missing]) == {
         "Compra Efetivada": 1,
-        "Status não informado": 2,
+        "Sem fase definida": 1,
     }
+
+
+def test_purchase_cohort_summary_and_timing():
+    open_ticket = ticket(
+        "p1",
+        categoria_nome="Orçamento/Indicação para compra",
+        status_nome="Compras - 2 Cotação",
+        data_abertura=datetime(2026, 12, 1),
+        status_aplicado_em=datetime(2026, 12, 10),
+        prazo=datetime(2026, 12, 18),
+        ultima_atualizacao=datetime(2026, 12, 18),
+    )
+    closed_ticket = ticket(
+        "p2",
+        status_nome="Compras - 6 Recebido",
+        data_abertura=datetime(2026, 11, 1),
+        data_fechamento=datetime(2026, 12, 15),
+    )
+
+    reference = date(2026, 12, 19)
+    open_cohort = purchase_cohort([open_ticket], date(2026, 12, 1), date(2026, 12, 31))
+    closed_cohort = purchase_cohort(
+        [closed_ticket], date(2026, 12, 1), date(2026, 12, 31), include_closed=True
+    )
+    summary = purchase_summary(open_cohort, reference)
+
+    assert [item.ticket_id for item in open_cohort] == ["p1"]
+    assert [item.ticket_id for item in closed_cohort] == ["p2"]
+    assert summary["compras_abertas"] == 1
+    assert summary["compras_vencidas"] == 1
+    assert summary["age_medio"] == 18
+    assert summary["tempo_medio_fase"] == 9
+
+    aging = purchase_aging_distribution(open_cohort, reference)
+    assert aging.to_dict("records") == [{"faixa": "16-30 dias", "chamados": 1}]
+
+    timing = purchase_phase_timing(open_cohort, reference)
+    assert timing.iloc[0]["fase"] == "Cotação"
+    assert timing.iloc[0]["tempo_medio"] == 9
 
 
 def test_ticket_aging_and_buckets():

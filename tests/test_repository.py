@@ -1,6 +1,9 @@
 import sqlite3
+from datetime import datetime
 
-from database.models import Tecnico, TicketCustomFieldValue, TicketReply
+from sqlalchemy import select
+
+from database.models import PurchaseStatusHistory, Tecnico, TicketCustomFieldValue, TicketReply
 from database.repository import Repository
 from services.normalizacao import normalizar_detalhe_ticket, normalizar_ticket
 
@@ -32,6 +35,28 @@ def test_repository_is_idempotent(tmp_path):
 
     with repository.session() as session:
         assert session.get(type(ticket), "99").assunto == "Teste"
+
+
+def test_purchase_status_history_is_idempotent(tmp_path):
+    repository = Repository(tmp_path / "purchase-history.db")
+    changed_at = datetime(2026, 12, 19, 10, 0)
+    observed_at = datetime(2026, 12, 19, 11, 0)
+
+    with repository.session() as session:
+        repository.upsert_ticket(session, normalizar_ticket({"id": 501, "subject": "Compra"}))
+        first = repository.record_purchase_status_history(
+            session, "501", None, "Compras - 2 Cotação", changed_at, observed_at, "api_apply_date"
+        )
+        second = repository.record_purchase_status_history(
+            session, "501", None, "Compras - 2 Cotação", changed_at, observed_at, "api_apply_date"
+        )
+        session.commit()
+        rows = list(session.scalars(select(PurchaseStatusHistory)).all())
+
+    assert first is True
+    assert second is False
+    assert len(rows) == 1
+    assert rows[0].status_to == "Compras - 2 Cotação"
 
 
 def test_repository_migrates_integer_ticket_id(tmp_path):
