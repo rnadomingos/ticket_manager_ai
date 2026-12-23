@@ -12,6 +12,7 @@ from database.models import (
     SyncRun,
     Tecnico,
     Ticket,
+    PurchaseStatusHistory,
     TicketCustomFieldValue,
     TicketDetail,
     TicketReply,
@@ -99,6 +100,38 @@ class Repository:
             for key, value in values.items():
                 setattr(ticket, key, value)
         return ticket, created
+
+    def record_purchase_status_history(
+        self,
+        session: Session,
+        ticket_id: str,
+        status_from: str | None,
+        status_to: str | None,
+        changed_at: datetime | None,
+        observed_at: datetime,
+        source: str,
+    ) -> bool:
+        if status_to is None:
+            return False
+        existing = session.scalars(
+            select(PurchaseStatusHistory).where(
+                PurchaseStatusHistory.ticket_id == ticket_id,
+                PurchaseStatusHistory.status_from == status_from,
+                PurchaseStatusHistory.status_to == status_to,
+                PurchaseStatusHistory.changed_at == changed_at,
+            )
+        ).first()
+        if existing is not None:
+            return False
+        session.add(PurchaseStatusHistory(
+            ticket_id=ticket_id,
+            status_from=status_from,
+            status_to=status_to,
+            changed_at=changed_at,
+            observed_at=observed_at,
+            source=source,
+        ))
+        return True
 
     def set_tecnico_ativo(self, tecnico_id: str, ativo: bool) -> bool:
         with self.session() as session:

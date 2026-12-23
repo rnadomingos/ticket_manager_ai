@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime, time, timedelta, timezone
 
 from config.settings import Settings
-from database.models import Tecnico
+from database.models import Tecnico, Ticket
 from database.repository import Repository
 from services.normalizacao import (
     normalizar_detalhe_ticket,
@@ -64,7 +64,24 @@ class SyncJob:
                 for payload in self._iter_tickets(filters):
                     received += 1
                     values = normalizar_ticket(payload)
+                    ticket_id = str(values["ticket_id"])
+                    existing = session.get(Ticket, ticket_id)
+                    old_status = existing.status_nome if existing is not None else None
                     _, was_created = self.repository.upsert_ticket(session, values)
+                    new_status = values.get("status_nome")
+                    if was_created or old_status != new_status:
+                        changed_at = values.get("status_aplicado_em")
+                        source = "api_apply_date" if changed_at is not None else "sync_observed"
+                        observed_at = datetime.now(timezone.utc).replace(tzinfo=None)
+                        self.repository.record_purchase_status_history(
+                            session,
+                            ticket_id,
+                            None if was_created else old_status,
+                            new_status,
+                            changed_at,
+                            observed_at,
+                            source,
+                        )
                     created += int(was_created)
                     updated += int(not was_created)
 

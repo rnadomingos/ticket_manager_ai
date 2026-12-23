@@ -129,6 +129,20 @@ class TicketReply(Base):
     date: Mapped[datetime] = mapped_column(DateTime, index=True)
 
 
+class PurchaseStatusHistory(Base):
+    __tablename__ = "purchase_status_history"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    ticket_id: Mapped[str] = mapped_column(
+        String(100), ForeignKey("tickets.ticket_id", ondelete="CASCADE"), index=True
+    )
+    status_from: Mapped[str | None] = mapped_column(String(255))
+    status_to: Mapped[str | None] = mapped_column(String(255))
+    changed_at: Mapped[datetime | None] = mapped_column(DateTime)
+    observed_at: Mapped[datetime] = mapped_column(DateTime)
+    source: Mapped[str] = mapped_column(String(50))
+
+
 class TicketDetail(Base):
     __tablename__ = "ticket_details"
 

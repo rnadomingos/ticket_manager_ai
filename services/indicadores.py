@@ -499,16 +499,13 @@ def demand_summary(tickets: Iterable[Ticket], start: date, end: date) -> dict[st
 
 def is_purchase_ticket(ticket: Ticket) -> bool:
     category = (ticket.categoria_nome or "").strip().casefold()
-    subject = (ticket.assunto or "").strip().casefold()
     status = (ticket.status_nome or "").strip().casefold()
 
     if any(category == item.casefold() for item in PURCHASE_CATEGORIES):
         return True
     if status.startswith("compras -"):
         return True
-    if any(keyword.casefold() in subject for keyword in PURCHASE_KEYWORDS):
-        return True
-    if any(keyword.casefold() in status for keyword in PURCHASE_STATUS_KEYWORDS):
+    if any(status == keyword.casefold() for keyword in PURCHASE_STATUS_KEYWORDS):
         return True
     return False
 
@@ -518,9 +515,11 @@ def purchase_phase(ticket: Ticket) -> str:
     for prefix, phase in PURCHASE_STATUS_PHASES:
         if status.casefold().startswith(prefix.casefold()):
             return phase
+    if status.casefold() in {item.casefold() for item in PURCHASE_STATUS_KEYWORDS}:
+        return "Entrega"
     if status:
-        return "Outros status"
-    return "Status não informado"
+        return "Sem fase definida"
+    return "Sem fase definida"
 
 
 def purchase_distribution(tickets: Iterable[Ticket]) -> dict[str, int]:
@@ -531,6 +530,118 @@ def purchase_distribution(tickets: Iterable[Ticket]) -> dict[str, int]:
         phase = purchase_phase(ticket)
         distribution[phase] = distribution.get(phase, 0) + 1
     return dict(sorted(distribution.items(), key=lambda item: item[0].casefold()))
+
+
+def purchase_cohort(
+    tickets: Iterable[Ticket],
+    start: date,
+    end: date,
+    *,
+    include_closed: bool = False,
+) -> list[Ticket]:
+    by_id: dict[str, Ticket] = {}
+    for ticket in tickets:
+        if not is_purchase_ticket(ticket):
+            continue
+        if include_closed:
+            event = ticket.data_fechamento
+        else:
+            event = ticket.data_abertura
+        if event is None:
+            continue
+        event_date = event.date()
+        if not (start <= event_date <= end):
+            continue
+        if not include_closed:
+            if ticket.data_fechamento is not None:
+                continue
+            if (ticket.situacao_nome or "").strip().casefold() in {"finalizado", "cancelado"}:
+                continue
+        by_id.setdefault(ticket.ticket_id, ticket)
+    return list(by_id.values())
+
+
+def purchase_summary(tickets: Iterable[Ticket], reference: date) -> dict[str, int | float | None]:
+    open_tickets = [
+        ticket for ticket in tickets
+        if ticket.data_fechamento is None
+        and (ticket.situacao_nome or "").strip().casefold() not in {"finalizado", "cancelado"}
+        and is_purchase_ticket(ticket)
+    ]
+    ages = [age for ticket in open_tickets if (age := ticket_age_days(ticket, reference)) is not None]
+    overdue = sum(
+        1 for ticket in open_tickets
+        if ticket.prazo is not None and ticket.prazo.date() < reference
+    )
+    no_prazo = sum(1 for ticket in open_tickets if ticket.prazo is None)
+    phase_times: list[float] = []
+    insufficient = 0
+    for ticket in open_tickets:
+        if ticket.status_aplicado_em is None:
+            insufficient += 1
+            continue
+        applied = ticket.status_aplicado_em.date()
+        if applied <= reference:
+            phase_times.append(float((reference - applied).days))
+    return {
+        "compras_abertas": len(open_tickets),
+        "compras_vencidas": overdue,
+        "compras_sem_prazo": no_prazo,
+        "age_medio": sum(ages) / len(ages) if ages else None,
+        "age_mediano": float(pd.Series(ages).median()) if ages else None,
+        "tempo_medio_fase": sum(phase_times) / len(phase_times) if phase_times else None,
+        "tempo_mediano_fase": float(pd.Series(phase_times).median()) if phase_times else None,
+        "dados_insuficientes_fase": insufficient,
+        "sem_atualizacao_7d": without_recent_update(open_tickets, reference, 7),
+    }
+
+
+def purchase_aging_distribution(tickets: Iterable[Ticket], reference: date) -> pd.DataFrame:
+    rows: list[dict[str, object]] = []
+    for ticket in tickets:
+        if ticket.data_fechamento is not None or not is_purchase_ticket(ticket):
+            continue
+        age = ticket_age_days(ticket, reference)
+        if age is None:
+            continue
+        if age <= 7:
+            faixa = "0-7 dias"
+        elif age <= 15:
+            faixa = "8-15 dias"
+        elif age <= 30:
+            faixa = "16-30 dias"
+        elif age <= 60:
+            faixa = "31-60 dias"
+        else:
+            faixa = "Mais de 60 dias"
+        rows.append({"faixa": faixa, "chamados": 1})
+    if not rows:
+        return pd.DataFrame(columns=["faixa", "chamados"])
+    return pd.DataFrame(rows).groupby("faixa", as_index=False).sum()
+
+
+def purchase_phase_timing(tickets: Iterable[Ticket], reference: date) -> pd.DataFrame:
+    grouped: dict[str, list[float]] = {}
+    for ticket in tickets:
+        if ticket.data_fechamento is not None or not is_purchase_ticket(ticket):
+            continue
+        if ticket.status_aplicado_em is None:
+            continue
+        applied = ticket.status_aplicado_em.date()
+        if applied > reference:
+            continue
+        phase = purchase_phase(ticket)
+        grouped.setdefault(phase, []).append(float((reference - applied).days))
+    rows = []
+    for phase, values in grouped.items():
+        rows.append({
+            "fase": phase,
+            "chamados": len(values),
+            "tempo_medio": sum(values) / len(values),
+            "tempo_mediano": float(pd.Series(values).median()),
+            "tempo_maximo": max(values),
+        })
+    return pd.DataFrame(rows, columns=["fase", "chamados", "tempo_medio", "tempo_mediano", "tempo_maximo"])
 
 
 def aging_summary(tickets: Iterable[Ticket], reference: date) -> dict[str, int | float | None]:

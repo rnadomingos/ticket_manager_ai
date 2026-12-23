@@ -7,14 +7,16 @@ import streamlit as st
 from database.repository import Repository
 from services.indicadores import (
     DashboardFilters,
-    is_purchase_ticket,
     load_filter_options,
     load_tickets,
     purchase_distribution,
+    purchase_aging_distribution,
     purchase_phase,
+    purchase_phase_timing,
+    purchase_summary,
+    purchase_cohort,
     ticket_age_days,
     translate_priority,
-    without_recent_update,
 )
 
 
@@ -25,10 +27,7 @@ repository = Repository(os.getenv("SQLITE_DATABASE_PATH", "data/ticket_manager.d
 options = load_filter_options(repository)
 
 st.sidebar.header("Filtros")
-period = st.sidebar.date_input(
-    "Período",
-    value=(date.today() - timedelta(days=29), date.today()),
-)
+period = st.sidebar.date_input("Período", value=(date.today() - timedelta(days=29), date.today()))
 if isinstance(period, tuple) and len(period) == 2:
     start_date, end_date = period
 else:
@@ -40,75 +39,84 @@ categorias = st.sidebar.multiselect("Categoria", options["categorias"])
 situacoes = st.sidebar.multiselect("Situação", options["situacoes"])
 statuses = st.sidebar.multiselect("Status", options["status"])
 priorities = st.sidebar.multiselect("Prioridade", sorted(set(options["prioridades"]), key=str.casefold))
-include_closed = st.sidebar.checkbox("Incluir chamados fechados", value=False)
 
 filters = DashboardFilters(
-    start_date=start_date,
-    end_date=end_date,
+    start_date=date(1900, 1, 1),
+    end_date=date(2100, 12, 31),
     tecnicos=tecnicos,
     categorias=categorias,
     situacoes=situacoes,
     statuses=statuses,
     prioridades=priorities,
 )
-
-purchase_tickets = [
-    ticket
-    for ticket in load_tickets(repository, filters)
-    if is_purchase_ticket(ticket)
-    and (include_closed or ticket.data_fechamento is None)
-]
-
-open_purchase = [ticket for ticket in purchase_tickets if ticket.data_fechamento is None]
-closed_purchase = [ticket for ticket in purchase_tickets if ticket.data_fechamento is not None]
-ages = [age for ticket in open_purchase if (age := ticket_age_days(ticket, date.today())) is not None]
-average_age = sum(ages) / len(ages) if ages else None
-overdue = sum(ticket.prazo is not None and ticket.prazo.date() < date.today() for ticket in open_purchase)
+reference = date.today()
+loaded = load_tickets(repository, filters)
+open_purchase = purchase_cohort(loaded, start_date, end_date)
+closed_purchase = purchase_cohort(loaded, start_date, end_date, include_closed=True)
+purchase_tickets = [*open_purchase, *closed_purchase]
+summary = purchase_summary(open_purchase, reference)
 
 columns = st.columns(5)
-columns[0].metric("Compras abertas", len(open_purchase))
-columns[1].metric("Compras fechadas no período", len(closed_purchase))
-columns[2].metric("Age médio", f"{average_age:.1f} dias" if average_age is not None else "Indisponível")
-columns[3].metric("Prazo vencido", overdue)
-columns[4].metric("Sem atualização há 7+ dias", without_recent_update(open_purchase, date.today(), 7))
+columns[0].metric("Compras abertas", summary["compras_abertas"])
+columns[1].metric("Compras vencidas", summary["compras_vencidas"])
+columns[2].metric("Age médio", f"{summary['age_medio']:.1f} dias" if summary["age_medio"] is not None else "Indisponível")
+columns[3].metric("Tempo médio por fase", f"{summary['tempo_medio_fase']:.1f} dias" if summary["tempo_medio_fase"] is not None else "Indisponível")
+columns[4].metric("Sem atualização há 7+ dias", summary["sem_atualizacao_7d"])
 
-if not purchase_tickets:
-    st.info("Nenhuma chamada de compra encontrada para os filtros selecionados.")
+if summary["compras_sem_prazo"]:
+    st.caption(f"Compras sem prazo registrado: {summary['compras_sem_prazo']}.")
+if summary["dados_insuficientes_fase"]:
+    st.caption(f"Chamados sem dados suficientes para tempo por fase: {summary['dados_insuficientes_fase']}.")
+
+st.subheader("Kanban executivo por fase atual")
+phases = purchase_distribution(open_purchase)
+if not phases:
+    st.info("Nenhuma compra aberta encontrada para os filtros selecionados.")
 else:
-    phases = purchase_distribution(purchase_tickets)
-    left, right = st.columns([1.1, 1.9])
+    fig = px.bar(
+        x=list(phases.keys()),
+        y=list(phases.values()),
+        title="Distribuição atual das compras",
+        text=list(phases.values()),
+    )
+    fig.update_layout(xaxis_title="Fase/status", yaxis_title="Chamados")
+    st.plotly_chart(fig, use_container_width=True)
 
-    with left:
-        fig = px.bar(
-            x=list(phases.values()),
-            y=list(phases.keys()),
-            orientation="h",
-            title="Compras por status atual",
-        )
-        fig.update_layout(xaxis_title="Chamados", yaxis_title="Fase/status")
+left, right = st.columns(2)
+with left:
+    st.subheader("Funil de compras")
+    funnel_names = ["Cotação", "Pool de Compras", "Wise / Solicitação de Compra", "Compra Efetivada", "Recebido", "Entrega"]
+    funnel_counts = {name: sum(purchase_phase(ticket) == name for ticket in open_purchase) for name in funnel_names}
+    if not any(funnel_counts.values()):
+        st.info("Não há compras nas fases do funil no período selecionado.")
+    else:
+        fig = px.funnel(x=list(funnel_counts.values()), y=list(funnel_counts.keys()), text=list(funnel_counts.values()))
+        fig.update_layout(yaxis_title=None)
         st.plotly_chart(fig, use_container_width=True)
 
-    with right:
-        phase_ages = {}
-        for ticket in open_purchase:
-            phase = purchase_phase(ticket)
-            age = ticket_age_days(ticket, date.today())
-            if age is not None:
-                values = phase_ages.setdefault(phase, [])
-                values.append(age)
-        phase_average = {
-            phase: sum(values) / len(values)
-            for phase, values in phase_ages.items()
-        }
-        fig = px.bar(
-            x=list(phase_average.keys()),
-            y=list(phase_average.values()),
-            title="Age médio por fase atual",
-        )
-        fig.update_layout(xaxis_title="Fase/status", yaxis_title="Age médio em dias")
+with right:
+    st.subheader("Aging das compras")
+    aging = purchase_aging_distribution(open_purchase, reference)
+    if aging.empty:
+        st.info("Não há dados de abertura suficientes para aging.")
+    else:
+        fig = px.bar(aging, x="faixa", y="chamados", text="chamados")
+        fig.update_layout(xaxis_title="Faixa", yaxis_title="Chamados")
         st.plotly_chart(fig, use_container_width=True)
 
-    st.subheader("Chamados de compra")
+st.subheader("Tempo por fase atual")
+phase_timing = purchase_phase_timing(open_purchase, reference)
+if phase_timing.empty:
+    st.info("Não há dados suficientes de status_aplicado_em para tempo por fase.")
+else:
+    fig = px.bar(phase_timing, x="fase", y="tempo_medio", text="tempo_medio", labels={"tempo_medio": "Tempo médio em dias", "fase": "Fase"})
+    st.plotly_chart(fig, use_container_width=True)
+    st.dataframe(phase_timing.rename(columns={"fase": "Fase", "chamados": "Chamados", "tempo_medio": "Tempo médio", "tempo_mediano": "Mediana", "tempo_maximo": "Máximo"}), use_container_width=True, hide_index=True)
+
+st.subheader("Chamados de compra")
+if not purchase_tickets:
+    st.info("Nenhuma compra encontrada para os filtros selecionados.")
+else:
     table = [{
         "Protocolo": ticket.protocol or "",
         "Assunto": ticket.assunto or "",
@@ -123,6 +131,6 @@ else:
         "Prazo": ticket.prazo,
         "Última atualização": ticket.ultima_atualizacao,
         "Fechamento": ticket.data_fechamento,
-        "Age (dias)": ticket_age_days(ticket, date.today()) if ticket.data_fechamento is None else "",
-    } for ticket in sorted(purchase_tickets, key=lambda item: ticket_age_days(item, date.today()) or -1, reverse=True)]
+        "Age (dias)": ticket_age_days(ticket, reference) if ticket.data_fechamento is None else "",
+    } for ticket in sorted(purchase_tickets, key=lambda item: ticket_age_days(item, reference) or -1, reverse=True)]
     st.dataframe(table, use_container_width=True, hide_index=True)
