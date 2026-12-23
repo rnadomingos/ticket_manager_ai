@@ -3,16 +3,18 @@ import os
 import pandas as pd
 import streamlit as st
 
+from components.escopo import ocultar_botoes_streamlit
+from components.filtros import opcoes_filtro
 from database.repository import Repository
-from services.indicadores import load_filter_options
 
 
 st.set_page_config(page_title="Gestão de Técnicos", page_icon="TM", layout="wide")
 st.title("Gestão de Técnicos")
+ocultar_botoes_streamlit()
 
 repository = Repository(os.getenv("SQLITE_DATABASE_PATH", "data/ticket_manager.db"))
 technicians = repository.list_tecnicos()
-options = load_filter_options(repository)
+options = opcoes_filtro(repository)
 
 if technicians:
     technician_rows = pd.DataFrame([

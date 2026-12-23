@@ -31,6 +31,125 @@ class DashboardFilters:
     prioridades: list[str] | None = None
     situacoes: list[str] | None = None
     statuses: list[str] | None = None
+    # Blueprint 16 (Sprint 10): departamento, etapa do fluxo e protocolo.
+    departamento: str | list[str] | None = None
+    departamentos: list[str] | None = None
+    etapas: list[str] | None = None
+    protocolo: str | None = None
+
+# ---------------------------------------------------------------------------
+# Etapas do fluxo (Blueprint 16, seção 7.5)
+#
+# Situação é definida automaticamente pelo TomTicket; Status é definido
+# manualmente pelos técnicos (30 status configurados, opcional e divergente
+# da Situação). A etapa é derivada combinando os dois campos, nesta
+# precedência: Situação terminal > Status manual mapeado > Situação de
+# interação (quando o Status está em branco). Status não mapeado vira
+# "Não classificado" e nunca some do recorte.
+# ---------------------------------------------------------------------------
+
+SEM_TECNICO = "Sem técnico"
+
+ETAPAS_FLUXO = (
+    "Novo/Triagem",
+    "Em atendimento",
+    "Aguardando cliente",
+    "Aguardando terceiros",
+    "Fechado",
+)
+
+ETAPA_NAO_CLASSIFICADO = "Não classificado"
+ETAPA_CANCELADA = "Cancelada"
+
+# Opções do filtro global de etapa: as cinco etapas, o estado terminal
+# separado e o agrupamento de status ainda não mapeados.
+ETAPAS_FILTRO = (*ETAPAS_FLUXO, ETAPA_CANCELADA, ETAPA_NAO_CLASSIFICADO)
+
+_STATUS_ETAPA = {
+    # Novo/Triagem
+    "atendente vinculado": "Novo/Triagem",
+    "vinculado": "Novo/Triagem",
+    # Em atendimento (inclui Stand-by como pausa interna, Preparação-* e
+    # Solucionado como subestado "resolvido aguardando validação do cliente")
+    "em andamento": "Em atendimento",
+    "aguardando atualização": "Em atendimento",
+    "stand-by": "Em atendimento",
+    "solucionado": "Em atendimento",
+    "preparação - aguarda configuração": "Em atendimento",
+    "preparação - acessos criados": "Em atendimento",
+    "preparação - aguarda validação": "Em atendimento",
+    "preparação - aguarda entrega de máquina nova": "Em atendimento",
+    "compras - 1 especificação técnica": "Em atendimento",
+    "compras - 7 preparação / instalação": "Em atendimento",
+    "compras - 8 entrega": "Em atendimento",
+    # Aguardando cliente
+    "aguarda cliente": "Aguardando cliente",
+    # Aguardando terceiros (Aguarda Visita - * entra por prefixo)
+    "dependência de terceiros": "Aguardando terceiros",
+    "compras - 2 cotação": "Aguardando terceiros",
+    "compras - 3 wise / solicitação de compra": "Aguardando terceiros",
+    "compras - 4 pool de compras": "Aguardando terceiros",
+    "compras - 5 compra efetivada": "Aguardando terceiros",
+    "compras - 6 recebido": "Aguardando terceiros",
+}
+
+_SITUACOES_TERMINAIS = {
+    "finalizada": "Fechado",
+    "finalizado": "Fechado",
+    "cancelada": ETAPA_CANCELADA,
+    "cancelado": ETAPA_CANCELADA,
+}
+
+_SITUACOES_AGUARDANDO_CLIENTE = {
+    "aguardando resposta do cliente",
+    "respondido pelo atendente",
+}
+
+_SITUACOES_AGUARDANDO_ATENDENTE = {
+    "aguardando resposta do atendente",
+    "respondido pelo cliente",
+}
+
+
+def _normalizar_texto(value: str | None) -> str:
+    return (value or "").strip().casefold()
+
+
+def etapa_fluxo(situacao: str | None, status: str | None) -> str:
+    """Deriva a etapa do fluxo a partir de Situação (automática) e Status (manual).
+
+    Precedência do Blueprint 16 (seção 7.5):
+    1. Situação terminal (Finalizada/Cancelada) define a etapa terminal;
+    2. Status manual mapeado define a etapa operacional;
+    3. Status em branco usa a Situação de interação para distinguir espera
+       de cliente e espera de atendente; sem sinal de interação, Novo/Triagem.
+    Status preenchido e não mapeado retorna "Não classificado".
+    """
+    situacao_normalizada = _normalizar_texto(situacao)
+    terminal = _SITUACOES_TERMINAIS.get(situacao_normalizada)
+    if terminal is not None:
+        return terminal
+
+    status_normalizado = _normalizar_texto(status)
+    if status_normalizado:
+        etapa = _STATUS_ETAPA.get(status_normalizado)
+        if etapa is not None:
+            return etapa
+        if status_normalizado.startswith("aguarda visita"):
+            return "Aguardando terceiros"
+        return ETAPA_NAO_CLASSIFICADO
+
+    if situacao_normalizada in _SITUACOES_AGUARDANDO_CLIENTE:
+        return "Aguardando cliente"
+    if situacao_normalizada in _SITUACOES_AGUARDANDO_ATENDENTE:
+        return "Em atendimento"
+    return "Novo/Triagem"
+
+
+def etapa_do_chamado(ticket: Ticket) -> str:
+    """Etapa do fluxo de um chamado, a partir de situação e status persistidos."""
+    return etapa_fluxo(ticket.situacao_nome, ticket.status_nome)
+
 
 
 def default_filters(today: date | None = None) -> DashboardFilters:
@@ -39,6 +158,19 @@ def default_filters(today: date | None = None) -> DashboardFilters:
 
 
 def load_tickets(repository: Repository, filters: DashboardFilters) -> list[Ticket]:
+    """Carrega a **população operacional do período** (Blueprint 16, seção 5).
+
+    Contrato da população: chamados abertos de qualquer idade
+    (``data_fechamento IS NULL`` e abertura até o fim do período) somados aos
+    chamados fechados dentro do período. Cada componente declara de qual
+    subconjunto deriva seu número (Coorte do período, Backlog atual ou
+    Histórico) por meio do selo de escopo.
+
+    Filtros de dimensão combinam com AND; valores dentro da dimensão, com OR.
+    Seleção vazia significa todos os valores da dimensão. Chamados sem
+    técnico só entram quando a opção explícita "Sem técnico" está selecionada
+    ou quando nenhum técnico está selecionado (seção 7.4).
+    """
     start = datetime.combine(filters.start_date, time.min)
     end = datetime.combine(filters.end_date, time.max)
 
@@ -61,14 +193,22 @@ def load_tickets(repository: Repository, filters: DashboardFilters) -> list[Tick
         )
 
         if tecnicos:
-            technician_conditions = [Ticket.tecnico_nome.in_(tecnicos)]
-            technician_conditions.append(
-                Ticket.tecnico_nome.is_(None)
-                | (func.trim(Ticket.tecnico_nome) == "")
-            )
-            statement = statement.where(
-                technician_conditions[0] | technician_conditions[1]
-            )
+            # Blueprint 16 (seção 7.4): sem técnico só entra com a opção
+            # explícita "Sem técnico" selecionada.
+            named_technicians = [nome for nome in tecnicos if nome != SEM_TECNICO]
+            technician_conditions = []
+            if named_technicians:
+                technician_conditions.append(Ticket.tecnico_nome.in_(named_technicians))
+            if SEM_TECNICO in tecnicos:
+                technician_conditions.append(
+                    Ticket.tecnico_nome.is_(None)
+                    | (func.trim(Ticket.tecnico_nome) == "")
+                )
+            if technician_conditions:
+                condition = technician_conditions[0]
+                for extra in technician_conditions[1:]:
+                    condition = condition | extra
+                statement = statement.where(condition)
         if categorias:
             statement = statement.where(Ticket.categoria_nome.in_(categorias))
         prioridades = filters.prioridades if filters.prioridades is not None else (
@@ -95,7 +235,22 @@ def load_tickets(repository: Repository, filters: DashboardFilters) -> list[Tick
             statement = statement.where(Ticket.situacao_nome.in_(situacoes))
         if statuses:
             statement = statement.where(Ticket.status_nome.in_(statuses))
-        return list(session.scalars(statement).all())
+        departamentos = filters.departamentos if filters.departamentos is not None else (
+            [filters.departamento] if isinstance(filters.departamento, str) and filters.departamento != "Todos" else None
+        )
+        if departamentos:
+            statement = statement.where(Ticket.departamento_nome.in_(departamentos))
+        protocolo = (filters.protocolo or "").strip()
+        if protocolo:
+            statement = statement.where(
+                func.lower(func.coalesce(Ticket.protocol, "")).like(f"%{protocolo.casefold()}%")
+            )
+        tickets = list(session.scalars(statement).all())
+    if filters.etapas:
+        # A etapa é derivada de Situação + Status (seção 7.5), não é coluna.
+        etapas_selecionadas = set(filters.etapas)
+        tickets = [ticket for ticket in tickets if etapa_do_chamado(ticket) in etapas_selecionadas]
+    return tickets
 
 
 def load_filter_options(repository: Repository) -> dict[str, list[str]]:
@@ -123,6 +278,8 @@ def load_filter_options(repository: Repository) -> dict[str, list[str]]:
         "tecnicos_inativos": inactive_names,
         "tecnicos_sem_cadastro": names_without_registration,
         "categorias": options(ticket.categoria_nome for ticket in tickets),
+        "departamentos": options(ticket.departamento_nome for ticket in tickets),
+        "etapas": list(ETAPAS_FILTRO),
         "prioridades": [translate_priority(value) for value in options(ticket.prioridade for ticket in tickets)],
         "situacoes": options(ticket.situacao_nome for ticket in tickets),
         "status": options(ticket.status_nome for ticket in tickets),

@@ -1,19 +1,27 @@
 import os
-from datetime import date, timedelta
+from datetime import date
 
 import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
+from components.escopo import (
+    BACKLOG_ATUAL,
+    COORTE_DO_PERIODO,
+    POPULACAO_OPERACIONAL,
+    count_backlog,
+    count_coorte,
+    render_selo,
+    render_selos,
+)
+from components.filtros import barra_filtros_globais, estado_vazio, exibir_contador, load_tickets_cached
+from components.formatacao import percentual
 from database.repository import Repository
 from services.indicadores import (
-    DashboardFilters,
     backlog_by_day,
     category_distribution,
     evolution_by_day,
     kpi_summary,
-    load_filter_options,
-    load_tickets,
     priority_distribution,
     translate_priority,
     aging_distribution,
@@ -31,46 +39,26 @@ from services.indicadores import (
 )
 
 
-st.set_page_config(page_title="Dashboard Executivo", page_icon="TM", layout="wide")
-st.title("Dashboard Executivo")
+st.set_page_config(page_title="Executivo", page_icon="TM", layout="wide")
+st.title("Executivo")
 
 repository = Repository(os.getenv("SQLITE_DATABASE_PATH", "data/ticket_manager.db"))
-options = load_filter_options(repository)
+filters = barra_filtros_globais(repository)
+start_date, end_date = filters.start_date, filters.end_date
+tickets = load_tickets_cached(repository, filters)
+exibir_contador(len(tickets), count_backlog(tickets))
+if not tickets:
+    estado_vazio("executivo")
+    st.stop()
 
-st.sidebar.header("Filtros")
-period = st.sidebar.date_input(
-    "Período",
-    value=(date.today() - timedelta(days=29), date.today()),
-)
-if isinstance(period, tuple) and len(period) == 2:
-    start_date, end_date = period
-else:
-    start_date = date.today() - timedelta(days=29)
-    end_date = date.today()
-
-technicians = list(options["tecnicos"])
-if "Sem técnico" not in technicians:
-    technicians.append("Sem técnico")
-tecnicos = st.sidebar.multiselect("Técnico", technicians, default=options["tecnicos_ativos"])
-categorias = st.sidebar.multiselect("Categoria", options["categorias"])
-prioridades = st.sidebar.multiselect("Prioridade", sorted(set(options["prioridades"]), key=str.casefold))
-situacoes = st.sidebar.multiselect("Situação", options["situacoes"])
-statuses = st.sidebar.multiselect("Status", options["status"])
-
-filters = DashboardFilters(
-    start_date=start_date,
-    end_date=end_date,
-    tecnicos=tecnicos,
-    categorias=categorias,
-    prioridades=prioridades,
-    situacoes=situacoes,
-    statuses=statuses,
-)
-tickets = load_tickets(repository, filters)
 summary = kpi_summary(tickets)
 executive_aging = executive_aging_summary(tickets, date.today())
 health = health_score(tickets, date.today())
 
+render_selos(
+    (BACKLOG_ATUAL, count_backlog(tickets)),
+    (COORTE_DO_PERIODO, count_coorte(tickets, start_date, end_date)),
+)
 state_colors = {
     "Excelente": "#2E7D32",
     "Boa": "#66A182",
@@ -96,7 +84,7 @@ with left:
     )
 
 with right:
-    rate = f"{summary['taxa_resolucao']:.1f}%" if summary["taxa_resolucao"] is not None else "Indisponível"
+    rate = percentual(summary["taxa_resolucao"])
     satisfaction = f"{summary['satisfacao']:.1f}" if summary["satisfacao"] is not None else "Indisponível"
     cards = st.columns(4)
     cards[0].metric("Backlog Total", summary["backlog"], help="Chamados sem data de fechamento")
@@ -110,40 +98,40 @@ cards[1].metric("Backlog >90 dias", executive_aging["backlog_90"])
 cards[2].metric("Backlog >180 dias", executive_aging["backlog_180"])
 cards[3].metric("Backlog Crítico", critical_backlog_count(tickets, date.today()), help="Prioridade crítica, prazo vencido ou idade acima de 180 dias")
 
-if not tickets:
-    st.info("Nenhum chamado encontrado para os filtros selecionados.")
-else:
-    left, right = st.columns(2)
-    with left:
-        monthly_backlog = backlog_by_month(tickets, start_date, end_date)
-        fig = go.Figure(go.Scatter(
-            x=monthly_backlog["mes"],
-            y=monthly_backlog["backlog"],
-            mode="lines+markers",
-            fill="tozeroy",
-            name="Backlog",
-        ))
-        fig.update_layout(title="Backlog ao fim de cada mês", xaxis_title="Mês", yaxis_title="Chamados")
-        st.plotly_chart(fig, use_container_width=True)
-
-    with right:
-        monthly_events = opened_closed_by_month(tickets, start_date, end_date)
-        fig = go.Figure()
-        fig.add_bar(x=monthly_events["mes"], y=monthly_events["abertos"], name="Abertos")
-        fig.add_bar(x=monthly_events["mes"], y=monthly_events["fechados"], name="Fechados")
-        fig.update_layout(title="Abertos x Fechados", barmode="group", xaxis_title="Mês", yaxis_title="Chamados")
-        st.plotly_chart(fig, use_container_width=True)
-
-    heatmap = category_status_heatmap(tickets)
-    fig = px.imshow(
-        heatmap,
-        labels={"x": "Status", "y": "Categoria", "color": "Chamados"},
-        text_auto=True,
-        aspect="auto",
-        color_continuous_scale="Blues",
-    )
-    fig.update_layout(title="Chamados abertos por Categoria x Status")
+left, right = st.columns(2)
+with left:
+    render_selo(BACKLOG_ATUAL, count_backlog(tickets))
+    monthly_backlog = backlog_by_month(tickets, start_date, end_date)
+    fig = go.Figure(go.Scatter(
+        x=monthly_backlog["mes"],
+        y=monthly_backlog["backlog"],
+        mode="lines+markers",
+        fill="tozeroy",
+        name="Backlog",
+    ))
+    fig.update_layout(title="Backlog ao fim de cada mês", xaxis_title="Mês", yaxis_title="Chamados")
     st.plotly_chart(fig, use_container_width=True)
+
+with right:
+    render_selo(COORTE_DO_PERIODO, count_coorte(tickets, start_date, end_date))
+    monthly_events = opened_closed_by_month(tickets, start_date, end_date)
+    fig = go.Figure()
+    fig.add_bar(x=monthly_events["mes"], y=monthly_events["abertos"], name="Abertos")
+    fig.add_bar(x=monthly_events["mes"], y=monthly_events["fechados"], name="Fechados")
+    fig.update_layout(title="Abertos x Fechados", barmode="group", xaxis_title="Mês", yaxis_title="Chamados")
+    st.plotly_chart(fig, use_container_width=True)
+
+render_selo(BACKLOG_ATUAL, count_backlog(tickets))
+heatmap = category_status_heatmap(tickets)
+fig = px.imshow(
+    heatmap,
+    labels={"x": "Status", "y": "Categoria", "color": "Chamados"},
+    text_auto=True,
+    aspect="auto",
+    color_continuous_scale="Blues",
+)
+fig.update_layout(title="Chamados abertos por Categoria x Status")
+st.plotly_chart(fig, use_container_width=True)
 
 
 category_counts = category_distribution(tickets)
@@ -153,6 +141,7 @@ entity_counts = executive_entity_counts(tickets)
 category_panel, department_panel = st.columns([2, 1])
 with category_panel:
     st.markdown("#### Chamados por Categoria")
+    render_selo(POPULACAO_OPERACIONAL, len(tickets))
     if category_counts:
         fig = px.treemap(
             names=list(category_counts.keys()),
@@ -171,6 +160,7 @@ with category_panel:
 
 with department_panel:
     st.markdown("#### Departamento por Protocolo")
+    render_selo(POPULACAO_OPERACIONAL, len(tickets))
     if department_counts:
         fig = px.pie(
             names=list(department_counts.keys()),
@@ -212,6 +202,7 @@ with department_panel:
                 )
 
 if tickets:
+    render_selo(POPULACAO_OPERACIONAL, len(tickets))
     with st.expander("Chamados detalhados", expanded=False):
         table = [{
             "Protocolo": ticket.protocol or "",

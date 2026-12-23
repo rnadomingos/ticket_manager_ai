@@ -1,60 +1,45 @@
 import os
-from datetime import date, timedelta
+from dataclasses import replace
+from datetime import date
 
 import plotly.express as px
 import streamlit as st
 
+from components.escopo import COORTE_DO_PERIODO, count_backlog, render_selo
+from components.filtros import barra_filtros_globais, estado_vazio, exibir_contador, load_tickets_cached
+from components.formatacao import dias as formatar_dias, percentual
 from database.repository import Repository
 from services.indicadores import (
     BOTTLENECK_CLASSES,
-    DashboardFilters,
     bottleneck_cohort,
     bottleneck_distribution,
     bottleneck_ranking,
     bottleneck_status_timing,
     bottleneck_summary,
     bottleneck_ticket_details,
-    load_filter_options,
-    load_tickets,
 )
 
 
-st.set_page_config(page_title="Dashboard Gargalos", page_icon="TM", layout="wide")
-st.title("Dashboard Gargalos")
+st.set_page_config(page_title="Gargalos", page_icon="TM", layout="wide")
+st.title("Gargalos")
 st.caption("Chamados abertos na data de referência, agrupados pela data de abertura selecionada.")
 
 repository = Repository(os.getenv("SQLITE_DATABASE_PATH", "data/ticket_manager.db"))
-options = load_filter_options(repository)
-st.sidebar.header("Filtros")
-period = st.sidebar.date_input("Período", value=(date.today() - timedelta(days=29), date.today()))
-if isinstance(period, tuple) and len(period) == 2:
-    start_date, end_date = period
-else:
-    start_date, end_date = date.today() - timedelta(days=29), date.today()
+filters = barra_filtros_globais(repository)
+start_date, end_date = filters.start_date, filters.end_date
+st.caption("Filtros desta visão:")
+selected_classes = st.multiselect("Status crítico", list(BOTTLENECK_CLASSES))
 
-technicians = [*options["tecnicos"]]
-if "Sem técnico" not in technicians:
-    technicians.append("Sem técnico")
-selected_classes = st.sidebar.multiselect("Status crítico", list(BOTTLENECK_CLASSES))
-filters = DashboardFilters(
-    start_date=start_date,
-    end_date=end_date,
-    tecnicos=st.sidebar.multiselect("Técnico", technicians, default=options["tecnicos_ativos"]),
-    categorias=st.sidebar.multiselect("Categoria", options["categorias"]),
-    prioridades=st.sidebar.multiselect("Prioridade", sorted(set(options["prioridades"]), key=str.casefold)),
-    situacoes=st.sidebar.multiselect("Situação", options["situacoes"]),
-    statuses=None,
-)
-
-all_time_filters = DashboardFilters(
-    start_date=date(1900, 1, 1), end_date=date(2100, 12, 31),
-    tecnicos=filters.tecnicos, categorias=filters.categorias, prioridades=filters.prioridades,
-    situacoes=filters.situacoes, statuses=None,
-)
+all_time_filters = replace(filters, start_date=date(1900, 1, 1), end_date=date(2100, 12, 31))
 today = date.today()
 tickets = bottleneck_cohort(
-    load_tickets(repository, all_time_filters), start_date, end_date, today, selected_classes
+    load_tickets_cached(repository, all_time_filters), start_date, end_date, today, selected_classes
 )
+exibir_contador(len(tickets), count_backlog(tickets))
+if not tickets:
+    estado_vazio("gargalos")
+    st.stop()
+
 summary = bottleneck_summary(tickets, today)
 timing = bottleneck_status_timing(tickets, today)
 distribution = bottleneck_distribution(tickets)
@@ -62,13 +47,14 @@ ranking = bottleneck_ranking(tickets, today)
 
 
 def percent(value: float | None) -> str:
-    return f"{value:.1f}%" if value is not None else "Indisponível"
+    return percentual(value)
 
 
 def days(value: float | None) -> str:
-    return f"{value:.1f} dias" if value is not None else "Indisponível"
+    return formatar_dias(value)
 
 
+render_selo(COORTE_DO_PERIODO, len(tickets))
 cards = st.columns(4)
 cards[0].metric("Índice de Gargalo", percent(summary["indice_gargalo"]))
 cards[1].metric("Tempo médio em status crítico", days(summary["tempo_medio_status"]))
@@ -80,6 +66,7 @@ st.caption(
 )
 
 st.subheader("Funil operacional")
+render_selo(COORTE_DO_PERIODO, len(tickets))
 if not any(distribution.values()):
     st.info("Não há chamados em status crítico para o período e filtros selecionados.")
 else:
@@ -96,6 +83,7 @@ else:
 left, right = st.columns(2)
 with left:
     st.subheader("Tempo por status crítico")
+    render_selo(COORTE_DO_PERIODO, len(tickets))
     measured = timing[timing["tempo_medio_dias"].notna()]
     if measured.empty:
         st.info("Sem datas válidas de aplicação de status para calcular o tempo.")
@@ -122,6 +110,7 @@ with left:
 
 with right:
     st.subheader("Ranking de gargalos")
+    render_selo(COORTE_DO_PERIODO, len(tickets))
     ranking_display = ranking.rename(columns={
         "status": "Status crítico", "chamados": "Chamados", "indice_coorte": "Índice na coorte (%)",
         "tempo_medio_dias": "Tempo médio (dias)", "parados_mais_15_dias": "Parados >15 dias",
@@ -131,6 +120,7 @@ with right:
     else:
         st.dataframe(ranking_display, use_container_width=True, hide_index=True)
 
+render_selo(COORTE_DO_PERIODO, len(tickets))
 with st.expander("Detalhamento de chamados", expanded=False):
     detail = bottleneck_ticket_details(tickets, today)
     if detail.empty:

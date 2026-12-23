@@ -1,5 +1,6 @@
 import os
-from datetime import date, timedelta
+from dataclasses import replace
+from datetime import date
 
 import plotly.express as px
 import plotly.graph_objects as go
@@ -8,11 +9,11 @@ from sqlalchemy import select
 
 from config.sla import SLA_ATTENDANCE_HOURS, SLA_RESOLUTION_HOURS, SLA_TARGET_PERCENT, SLA_TIME_BASIS
 from database.models import TicketDetail
+from components.escopo import COORTE_DO_PERIODO, HISTORICO, count_backlog, render_selo
+from components.filtros import barra_filtros_globais, estado_vazio, exibir_contador, load_tickets_cached
+from components.formatacao import percentual
 from database.repository import Repository
 from services.indicadores import (
-    DashboardFilters,
-    load_filter_options,
-    load_tickets,
     sla_by_dimension,
     sla_evaluations,
     sla_monthly_trend,
@@ -20,39 +21,22 @@ from services.indicadores import (
 )
 
 
-st.set_page_config(page_title="Dashboard SLA", page_icon="TM", layout="wide")
-st.title("Dashboard SLA")
+st.set_page_config(page_title="SLA", page_icon="TM", layout="wide")
+st.title("SLA")
 st.caption(f"Metas: atendimento em até {SLA_ATTENDANCE_HOURS}h e resolução em até {SLA_RESOLUTION_HOURS}h ({SLA_TIME_BASIS}).")
 
 repository = Repository(os.getenv("SQLITE_DATABASE_PATH", "data/ticket_manager.db"))
-options = load_filter_options(repository)
-st.sidebar.header("Filtros")
-period = st.sidebar.date_input("Período", value=(date.today() - timedelta(days=29), date.today()))
-if isinstance(period, tuple) and len(period) == 2:
-    start_date, end_date = period
-else:
-    start_date, end_date = date.today() - timedelta(days=29), date.today()
-
-technicians = [*options["tecnicos"]]
-if "Sem técnico" not in technicians:
-    technicians.append("Sem técnico")
-filters = DashboardFilters(
-    start_date=start_date,
-    end_date=end_date,
-    tecnicos=st.sidebar.multiselect("Técnico", technicians, default=options["tecnicos_ativos"]),
-    categorias=st.sidebar.multiselect("Categoria", options["categorias"]),
-    prioridades=st.sidebar.multiselect("Prioridade", sorted(set(options["prioridades"]), key=str.casefold)),
-    situacoes=st.sidebar.multiselect("Situação", options["situacoes"]),
-    statuses=st.sidebar.multiselect("Status", options["status"]),
-)
+filters = barra_filtros_globais(repository)
+start_date, end_date = filters.start_date, filters.end_date
 
 # Carrega a população filtrada completa; a coorte é aplicada pelos eventos de resposta/fechamento.
-all_time_filters = DashboardFilters(
-    start_date=date(1900, 1, 1), end_date=date(2100, 12, 31),
-    tecnicos=filters.tecnicos, categorias=filters.categorias, prioridades=filters.prioridades,
-    situacoes=filters.situacoes, statuses=filters.statuses,
-)
-tickets = load_tickets(repository, all_time_filters)
+all_time_filters = replace(filters, start_date=date(1900, 1, 1), end_date=date(2100, 12, 31))
+tickets = load_tickets_cached(repository, all_time_filters)
+exibir_contador(len(tickets), count_backlog(tickets))
+if not tickets:
+    estado_vazio("sla")
+    st.stop()
+
 ticket_ids = [ticket.ticket_id for ticket in tickets]
 with repository.session() as session:
     details = list(session.scalars(select(TicketDetail).where(TicketDetail.ticket_id.in_(ticket_ids))).all()) if ticket_ids else []
@@ -62,7 +46,7 @@ attendance = sla_summary(evaluations, "resultado_atendimento")
 resolution = sla_summary(evaluations, "resultado_resolucao")
 
 def percent(value: float | None) -> str:
-    return f"{value:.1f}%" if value is not None else "Indisponível"
+    return percentual(value)
 
 
 def gauge(title: str, summary: dict[str, int | float | None]) -> go.Figure:
@@ -78,6 +62,7 @@ def gauge(title: str, summary: dict[str, int | float | None]) -> go.Figure:
     return figure
 
 
+render_selo(COORTE_DO_PERIODO, int(attendance["avaliados"]) + int(resolution["avaliados"]))
 left, right = st.columns(2)
 with left:
     st.plotly_chart(gauge("SLA Atendimento", attendance), use_container_width=True)
@@ -86,6 +71,7 @@ with right:
     st.plotly_chart(gauge("SLA Resolução", resolution), use_container_width=True)
     st.caption(f"{resolution['ok']} OK de {resolution['avaliados']} avaliados")
 
+render_selo(HISTORICO, len(tickets))
 cards = st.columns(4)
 cards[0].metric("Violações de atendimento", attendance["nok"])
 cards[1].metric("Violações de resolução", resolution["nok"])
@@ -93,6 +79,7 @@ cards[2].metric("Em curso", attendance["em_curso"] + resolution["em_curso"])
 cards[3].metric("Dados insuficientes", attendance["dados_insuficientes"] + resolution["dados_insuficientes"])
 
 st.subheader("Tendência mensal de SLA")
+render_selo(COORTE_DO_PERIODO, int(attendance["avaliados"]) + int(resolution["avaliados"]))
 trend = sla_monthly_trend(evaluations)
 if trend.empty:
     st.info("Não há avaliações de SLA no período selecionado.")
@@ -106,6 +93,7 @@ category = sla_by_dimension(evaluations, "categoria")
 left, right = st.columns(2)
 with left:
     st.subheader("Ranking SLA por técnico")
+    render_selo(HISTORICO, len(tickets))
     if technician.empty:
         st.info("Sem técnicos para exibir.")
     else:
@@ -113,6 +101,7 @@ with left:
         st.dataframe(ranking, use_container_width=True, hide_index=True)
 with right:
     st.subheader("SLA por categoria")
+    render_selo(HISTORICO, len(tickets))
     if category.empty:
         st.info("Sem categorias para exibir.")
     else:
@@ -120,6 +109,7 @@ with right:
         st.plotly_chart(fig, use_container_width=True)
 
 st.subheader("Detalhamento de avaliações")
+render_selo(HISTORICO, len(evaluations))
 if evaluations.empty:
     st.info("Nenhum chamado encontrado para os filtros selecionados.")
 else:

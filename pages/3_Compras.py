@@ -1,14 +1,14 @@
 import os
-from datetime import date, timedelta
+from dataclasses import replace
+from datetime import date
 
 import plotly.express as px
 import streamlit as st
 
+from components.escopo import COORTE_DO_PERIODO, POPULACAO_OPERACIONAL, render_selo, render_selos
+from components.filtros import barra_filtros_globais, estado_vazio, exibir_contador, load_tickets_cached
 from database.repository import Repository
 from services.indicadores import (
-    DashboardFilters,
-    load_filter_options,
-    load_tickets,
     purchase_distribution,
     purchase_aging_distribution,
     purchase_phase,
@@ -24,36 +24,22 @@ st.set_page_config(page_title="Compras", page_icon="CP", layout="wide")
 st.title("Compras")
 
 repository = Repository(os.getenv("SQLITE_DATABASE_PATH", "data/ticket_manager.db"))
-options = load_filter_options(repository)
-
-st.sidebar.header("Filtros")
-period = st.sidebar.date_input("Período", value=(date.today() - timedelta(days=29), date.today()))
-if isinstance(period, tuple) and len(period) == 2:
-    start_date, end_date = period
-else:
-    start_date = date.today() - timedelta(days=29)
-    end_date = date.today()
-
-tecnicos = st.sidebar.multiselect("Técnico", options["tecnicos"], default=options["tecnicos_ativos"])
-categorias = st.sidebar.multiselect("Categoria", options["categorias"])
-situacoes = st.sidebar.multiselect("Situação", options["situacoes"])
-statuses = st.sidebar.multiselect("Status", options["status"])
-priorities = st.sidebar.multiselect("Prioridade", sorted(set(options["prioridades"]), key=str.casefold))
-
-filters = DashboardFilters(
-    start_date=date(1900, 1, 1),
-    end_date=date(2100, 12, 31),
-    tecnicos=tecnicos,
-    categorias=categorias,
-    situacoes=situacoes,
-    statuses=statuses,
-    prioridades=priorities,
-)
+# Blueprint 16: filtros globais persistentes no topo; a coorte de compras da
+# Sprint 9 (Blueprint 15) continua derivada do período selecionado, com a
+# carga ampla (1900-2100) preservada para não mudar a semântica da página.
+filters = barra_filtros_globais(repository)
+start_date, end_date = filters.start_date, filters.end_date
+wide_filters = replace(filters, start_date=date(1900, 1, 1), end_date=date(2100, 12, 31))
 reference = date.today()
-loaded = load_tickets(repository, filters)
+loaded = load_tickets_cached(repository, wide_filters)
 open_purchase = purchase_cohort(loaded, start_date, end_date)
 closed_purchase = purchase_cohort(loaded, start_date, end_date, include_closed=True)
 purchase_tickets = [*open_purchase, *closed_purchase]
+exibir_contador(len(purchase_tickets), len(open_purchase))
+render_selos(
+    (COORTE_DO_PERIODO, len(open_purchase)),
+    (POPULACAO_OPERACIONAL, len(purchase_tickets)),
+)
 summary = purchase_summary(open_purchase, reference)
 
 columns = st.columns(5)
@@ -69,9 +55,10 @@ if summary["dados_insuficientes_fase"]:
     st.caption(f"Chamados sem dados suficientes para tempo por fase: {summary['dados_insuficientes_fase']}.")
 
 st.subheader("Kanban executivo por fase atual")
+render_selo(COORTE_DO_PERIODO, len(open_purchase))
 phases = purchase_distribution(open_purchase)
 if not phases:
-    st.info("Nenhuma compra aberta encontrada para os filtros selecionados.")
+    estado_vazio("compras_abertas", "Nenhuma compra aberta neste recorte.")
 else:
     fig = px.bar(
         x=list(phases.keys()),
@@ -85,6 +72,7 @@ else:
 left, right = st.columns(2)
 with left:
     st.subheader("Funil de compras")
+    render_selo(COORTE_DO_PERIODO, len(open_purchase))
     funnel_names = ["Cotação", "Pool de Compras", "Wise / Solicitação de Compra", "Compra Efetivada", "Recebido", "Entrega"]
     funnel_counts = {name: sum(purchase_phase(ticket) == name for ticket in open_purchase) for name in funnel_names}
     if not any(funnel_counts.values()):
@@ -96,6 +84,7 @@ with left:
 
 with right:
     st.subheader("Aging das compras")
+    render_selo(COORTE_DO_PERIODO, len(open_purchase))
     aging = purchase_aging_distribution(open_purchase, reference)
     if aging.empty:
         st.info("Não há dados de abertura suficientes para aging.")
@@ -105,6 +94,7 @@ with right:
         st.plotly_chart(fig, use_container_width=True)
 
 st.subheader("Tempo por fase atual")
+render_selo(COORTE_DO_PERIODO, len(open_purchase))
 phase_timing = purchase_phase_timing(open_purchase, reference)
 if phase_timing.empty:
     st.info("Não há dados suficientes de status_aplicado_em para tempo por fase.")
@@ -114,8 +104,9 @@ else:
     st.dataframe(phase_timing.rename(columns={"fase": "Fase", "chamados": "Chamados", "tempo_medio": "Tempo médio", "tempo_mediano": "Mediana", "tempo_maximo": "Máximo"}), use_container_width=True, hide_index=True)
 
 st.subheader("Chamados de compra")
+render_selo(POPULACAO_OPERACIONAL, len(purchase_tickets))
 if not purchase_tickets:
-    st.info("Nenhuma compra encontrada para os filtros selecionados.")
+    estado_vazio("compras", "Nenhuma compra neste recorte.")
 else:
     table = [{
         "Protocolo": ticket.protocol or "",

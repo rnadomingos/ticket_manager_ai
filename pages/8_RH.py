@@ -1,17 +1,18 @@
 import os
-from datetime import date, timedelta
+from dataclasses import replace
+from datetime import date
 
 import plotly.express as px
 import streamlit as st
 from sqlalchemy import select
 
 from database.models import TicketCustomFieldValue
+from components.escopo import COORTE_DO_PERIODO, count_backlog, render_selo
+from components.filtros import barra_filtros_globais, estado_vazio, exibir_contador, load_tickets_cached
+from components.formatacao import dias as formatar_dias
 from database.repository import Repository
 from services.indicadores import (
-    DashboardFilters,
     RH_CATEGORIES,
-    load_filter_options,
-    load_tickets,
     rh_closed_cohort,
     rh_cohort,
     rh_monthly_timeline,
@@ -22,44 +23,31 @@ from services.indicadores import (
 )
 
 
-st.set_page_config(page_title="Dashboard RH", page_icon="TM", layout="wide")
-st.title("Dashboard RH")
+st.set_page_config(page_title="RH", page_icon="TM", layout="wide")
+st.title("RH")
 st.caption("Coorte por data de abertura; fechamentos contabilizados pela data de fechamento. Não há percentual de SLA aprovado.")
 
 repository = Repository(os.getenv("SQLITE_DATABASE_PATH", "data/ticket_manager.db"))
-options = load_filter_options(repository)
-st.sidebar.header("Filtros")
-period = st.sidebar.date_input("Período", value=(date.today() - timedelta(days=29), date.today()))
-if isinstance(period, tuple) and len(period) == 2:
-    start_date, end_date = period
-else:
-    start_date, end_date = date.today() - timedelta(days=29), date.today()
-
-technicians = [*options["tecnicos"]]
-if "Sem técnico" not in technicians:
-    technicians.append("Sem técnico")
-filters = DashboardFilters(
-    start_date=start_date,
-    end_date=end_date,
-    tecnicos=st.sidebar.multiselect("Técnico", technicians, default=options["tecnicos_ativos"]),
-    categorias=st.sidebar.multiselect("Categoria RH", RH_CATEGORIES, default=list(RH_CATEGORIES)),
-    prioridades=st.sidebar.multiselect("Prioridade", sorted(set(options["prioridades"]), key=str.casefold)),
-    situacoes=st.sidebar.multiselect("Situação", options["situacoes"]),
-    statuses=st.sidebar.multiselect("Status", options["status"]),
+filters = barra_filtros_globais(repository)
+start_date, end_date = filters.start_date, filters.end_date
+st.caption("Filtros desta visão:")
+categorias_rh = st.multiselect("Categoria RH", RH_CATEGORIES, default=list(RH_CATEGORIES))
+# Filtro local intersecta com a categoria global, sem mudar seu significado.
+categorias_efetivas = (
+    [categoria for categoria in categorias_rh if categoria in filters.categorias]
+    if filters.categorias
+    else list(categorias_rh)
 )
+filters = replace(filters, categorias=categorias_efetivas)
 
-all_time_filters = DashboardFilters(
-    start_date=date(1900, 1, 1),
-    end_date=date(2100, 12, 31),
-    tecnicos=filters.tecnicos,
-    categorias=filters.categorias,
-    prioridades=filters.prioridades,
-    situacoes=filters.situacoes,
-    statuses=filters.statuses,
-)
-loaded_tickets = load_tickets(repository, all_time_filters)
+all_time_filters = replace(filters, start_date=date(1900, 1, 1), end_date=date(2100, 12, 31))
+loaded_tickets = load_tickets_cached(repository, all_time_filters)
 open_cohort = rh_cohort(loaded_tickets, start_date, end_date)
 closed_cohort = rh_closed_cohort(loaded_tickets, start_date, end_date)
+exibir_contador(len(open_cohort) + len(closed_cohort), count_backlog(open_cohort))
+if not open_cohort and not closed_cohort:
+    estado_vazio("rh")
+    st.stop()
 
 with repository.session() as session:
     ticket_ids = {ticket.ticket_id for ticket in [*open_cohort, *closed_cohort]}
@@ -77,8 +65,9 @@ for row in custom_field_rows:
 summary = rh_summary(open_cohort, date.today(), custom_fields, closed_cohort)
 
 def days(value: float | None) -> str:
-    return f"{value:.1f} dias" if value is not None else "Indisponível"
+    return formatar_dias(value)
 
+render_selo(COORTE_DO_PERIODO, len(open_cohort))
 cards = st.columns(5)
 cards[0].metric("Admissões em aberto", summary["admissoes_abertas"])
 cards[1].metric("Desligamentos pendentes", summary["desligamentos_pendentes"])
@@ -94,6 +83,7 @@ st.caption(
 )
 
 st.subheader("Funil admissional")
+render_selo(COORTE_DO_PERIODO, len(open_cohort))
 admissions = [ticket for ticket in open_cohort if (ticket.categoria_nome or "").strip().casefold() == "novo funcionário"]
 equipment = rh_pending_equipment(admissions, custom_fields)
 accesses = rh_pending_accesses(admissions, custom_fields)
@@ -123,6 +113,7 @@ else:
     st.plotly_chart(fig, use_container_width=True)
 
 st.subheader("Timeline mensal")
+render_selo(COORTE_DO_PERIODO, len(open_cohort) + len(closed_cohort))
 timeline = rh_monthly_timeline(open_cohort, closed_cohort, start_date, end_date)
 if timeline.empty:
     st.info("Sem dados de abertura ou fechamento para exibir a timeline.")
@@ -143,6 +134,7 @@ else:
     st.plotly_chart(fig, use_container_width=True)
 
 st.subheader("Entradas, saídas e movimentações por mês")
+render_selo(COORTE_DO_PERIODO, len(open_cohort) + len(closed_cohort))
 if timeline.empty:
     st.info("Sem dados mensais para exibir.")
 else:
@@ -161,6 +153,7 @@ else:
     fig = px.bar(entries, x="mes", y="chamados", color="tipo", barmode="group", labels={"mes": "Mês", "chamados": "Chamados", "tipo": "Tipo"})
     st.plotly_chart(fig, use_container_width=True)
 
+render_selo(COORTE_DO_PERIODO, len(open_cohort) + len(closed_cohort))
 with st.expander("Detalhamento de chamados", expanded=False):
     detail_tickets = {ticket.ticket_id: ticket for ticket in [*open_cohort, *closed_cohort]}
     detail = rh_ticket_details(list(detail_tickets.values()), custom_fields)
